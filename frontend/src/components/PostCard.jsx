@@ -1,0 +1,370 @@
+import { useEffect, useRef, useState } from 'react';
+import { Avatar } from './Composer';
+import { fullDate, timeAgo } from '../utils/timeAgo';
+
+export function idOf(value) {
+  if (!value) return '';
+  if (typeof value === 'object') return String(value._id || value.id || '');
+  return String(value);
+}
+
+function HeartIcon({ filled, large = false }) {
+  return (
+    <svg
+      className={large ? 'icon icon-heart-pop' : 'icon'}
+      viewBox="0 0 24 24"
+      fill={filled ? '#E11D48' : 'none'}
+      stroke={filled ? '#E11D48' : 'currentColor'}
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M19.5 12.57 12 20l-7.5-7.43A5 5 0 1 1 12 6.01a5 5 0 1 1 7.5 6.56Z" />
+    </svg>
+  );
+}
+
+function CommentIcon() {
+  return (
+    <svg
+      className="icon"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5Z" />
+    </svg>
+  );
+}
+
+function ShareIcon() {
+  return (
+    <svg
+      className="icon"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M4 12v7a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-7" />
+      <path d="m16 6-4-4-4 4" />
+      <path d="M12 2v13" />
+    </svg>
+  );
+}
+
+export default function PostCard({
+  post,
+  user,
+  likePending,
+  commentPending,
+  deletePending,
+  commentDeletePending,
+  onLike,
+  onDelete,
+  onComment,
+  onDeleteComment,
+  onAuthorClick,
+  onRequireAuth,
+  showToast,
+}) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [commentsExpanded, setCommentsExpanded] = useState(false);
+  const [commentText, setCommentText] = useState('');
+  const [imageErrorSrc, setImageErrorSrc] = useState('');
+  const [heartPop, setHeartPop] = useState(0);
+  const commentInputRef = useRef(null);
+  const menuWrapRef = useRef(null);
+
+  useEffect(() => {
+    if (!menuOpen) return undefined;
+    const onPointerDown = (e) => {
+      if (menuWrapRef.current && !menuWrapRef.current.contains(e.target)) {
+        setMenuOpen(false);
+      }
+    };
+    const onKey = (e) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [menuOpen]);
+
+  const likes = Array.isArray(post.likes) ? post.likes : [];
+  const comments = Array.isArray(post.comments) ? post.comments : [];
+  const liked = Boolean(user) && likes.some((id) => idOf(id) === String(user.id));
+  const isOwnPost =
+    Boolean(user) &&
+    (idOf(post.author) === String(user.id) || post.username === user.username);
+  const showImage = Boolean(post.image) && imageErrorSrc !== post.image;
+
+  const visibleComments = commentsExpanded ? comments : comments.slice(-2);
+  const hiddenCount = comments.length - visibleComments.length;
+
+  const handleDoubleClickImage = () => {
+    if (!user) {
+      onRequireAuth();
+      return;
+    }
+    setHeartPop((n) => n + 1);
+    if (!liked && !likePending) onLike(post, { likeOnly: true });
+  };
+
+  const handleShare = async () => {
+    const url = `${window.location.origin}/#post-${post._id}`;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = url;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+      showToast('Link copied');
+    } catch {
+      showToast('Could not copy the link.');
+    }
+  };
+
+  const submitComment = async (e) => {
+    e.preventDefault();
+    const text = commentText.trim();
+    if (!text || commentPending) return;
+    try {
+      await onComment(post, text);
+      setCommentText('');
+    } catch {
+      // Error already toasted by App; keep the draft.
+    }
+  };
+
+  const focusComment = () => {
+    if (!user) {
+      onRequireAuth();
+      return;
+    }
+    commentInputRef.current?.focus();
+  };
+
+  return (
+    <article className="card post" id={`post-${post._id}`}>
+      <div className="post-head">
+        <button
+          type="button"
+          className="post-author"
+          onClick={() => onAuthorClick(post.username)}
+          aria-label={`Show posts by @${post.username}`}
+        >
+          <Avatar username={post.username} />
+          <span className="post-author-meta">
+            <span className="post-username">@{post.username}</span>
+            <span className="post-time" title={fullDate(post.createdAt)}>
+              {timeAgo(post.createdAt)}
+            </span>
+          </span>
+        </button>
+
+        {isOwnPost && (
+          <div className="post-menu-wrap" ref={menuWrapRef}>
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label="Post options"
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              disabled={deletePending}
+              onClick={() => setMenuOpen((open) => !open)}
+            >
+              ⋯
+            </button>
+            {menuOpen && (
+              <div className="post-menu" role="menu">
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="post-menu-item danger"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setConfirmingDelete(true);
+                  }}
+                >
+                  Delete post
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {confirmingDelete && (
+        <div className="confirm-row" role="alert">
+          <span>Delete this post?</span>
+          <button
+            type="button"
+            className="btn btn-ghost btn-small"
+            disabled={deletePending}
+            onClick={() => setConfirmingDelete(false)}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="btn btn-danger btn-small"
+            disabled={deletePending}
+            onClick={() => onDelete(post)}
+          >
+            {deletePending ? 'Deleting…' : 'Delete'}
+          </button>
+        </div>
+      )}
+
+      {post.text && <p className="post-text">{post.text}</p>}
+
+      {showImage && (
+        <div className="post-image-wrap" onDoubleClick={handleDoubleClickImage}>
+          <img
+            className="post-image"
+            src={post.image}
+            alt={post.text ? `Image by @${post.username}` : `Post by @${post.username}`}
+            loading="lazy"
+            draggable="false"
+            onError={() => setImageErrorSrc(post.image)}
+          />
+          {heartPop > 0 && (
+            <span key={heartPop} className="heart-pop" aria-hidden="true">
+              <HeartIcon filled large />
+            </span>
+          )}
+        </div>
+      )}
+
+      <div className="post-actions">
+        <button
+          type="button"
+          className={liked ? 'action-btn liked' : 'action-btn'}
+          disabled={likePending}
+          onClick={() => onLike(post)}
+          aria-pressed={liked}
+          aria-label={liked ? 'Unlike post' : 'Like post'}
+        >
+          <HeartIcon filled={liked} />
+          <span>
+            {likes.length} {likes.length === 1 ? 'like' : 'likes'}
+          </span>
+        </button>
+        <button type="button" className="action-btn" onClick={focusComment} aria-label="Comment on post">
+          <CommentIcon />
+          <span>
+            {comments.length} {comments.length === 1 ? 'comment' : 'comments'}
+          </span>
+        </button>
+        <button type="button" className="action-btn action-share" onClick={handleShare} aria-label="Copy link to post">
+          <ShareIcon />
+          <span>Share</span>
+        </button>
+      </div>
+
+      {comments.length > 0 && (
+        <div className="comments">
+          {hiddenCount > 0 && (
+            <button
+              type="button"
+              className="link-btn comments-toggle"
+              onClick={() => setCommentsExpanded(true)}
+            >
+              View all {comments.length} comments
+            </button>
+          )}
+          {commentsExpanded && comments.length > 2 && (
+            <button
+              type="button"
+              className="link-btn comments-toggle"
+              onClick={() => setCommentsExpanded(false)}
+            >
+              Hide comments
+            </button>
+          )}
+          {visibleComments.map((comment) => {
+            const canDeleteComment =
+              Boolean(user) &&
+              (idOf(comment.user) === String(user.id) ||
+                comment.username === user.username ||
+                isOwnPost);
+            const deleting = commentDeletePending.has(String(comment._id));
+            return (
+              <div className="comment" key={comment._id}>
+                <Avatar username={comment.username} size="avatar-small" />
+                <p className="comment-body">
+                  <button
+                    type="button"
+                    className="comment-username"
+                    onClick={() => onAuthorClick(comment.username)}
+                  >
+                    @{comment.username}
+                  </button>{' '}
+                  {comment.text}{' '}
+                  <span className="comment-time" title={fullDate(comment.createdAt)}>
+                    {timeAgo(comment.createdAt)}
+                  </span>
+                </p>
+                {canDeleteComment && (
+                  <button
+                    type="button"
+                    className="comment-delete"
+                    disabled={deleting}
+                    aria-label="Delete comment"
+                    onClick={() => onDeleteComment(post, comment)}
+                  >
+                    {deleting ? '…' : '×'}
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      <form className="comment-box" onSubmit={submitComment}>
+        <input
+          ref={commentInputRef}
+          type="text"
+          placeholder={user ? 'Add a comment…' : 'Log in to comment'}
+          value={commentText}
+          maxLength={500}
+          disabled={commentPending}
+          readOnly={!user}
+          onClick={() => {
+            if (!user) onRequireAuth();
+          }}
+          onChange={(e) => setCommentText(e.target.value)}
+          aria-label="Add a comment"
+        />
+        <button
+          type="submit"
+          className="btn btn-primary btn-small"
+          disabled={!user || commentPending || commentText.trim().length === 0}
+        >
+          {commentPending ? 'Posting…' : 'Comment'}
+        </button>
+      </form>
+    </article>
+  );
+}

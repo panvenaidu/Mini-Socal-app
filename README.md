@@ -3,13 +3,12 @@
 Round 1 task for 3W Business Private Limited.
 
 ## Features
-- Email/password registration and login (JWT + bcrypt password hashing)
-- Create posts with text and an image URL or uploaded image (base64, max 2MB)
-- Public feed — anyone can view posts
-- Like/unlike posts (login required)
-- Comment on posts (login required)
+- Email/password registration and login (JWT + bcrypt password hashing, rate-limited auth, session check via `/api/auth/me`)
+- Create text-only, image-only, or text + image posts (image URL or upload, max 2MB)
+- Public feed with **For You** (engagement-ranked) / **Latest** tabs, infinite scroll, author filter, live "New posts" pill
+- Like/unlike posts (optimistic UI, double-tap image to like), comment, delete own posts/comments
 - Usernames saved and shown for posts and comments
-- Plain CSS UI (no Tailwind)
+- Minimal Threads/Instagram-style UI, plain CSS (no Tailwind, no gradients)
 
 ## Tech Stack
 - Frontend: React + Vite, plain CSS
@@ -59,10 +58,13 @@ VITE_API_URL=http://localhost:5000/api
 |---|---|---|---|
 | POST | `/api/auth/register` | No | Register `{username,email,password}` |
 | POST | `/api/auth/login` | No | Login `{email,password}` |
-| GET | `/api/posts` | No | Public feed |
-| POST | `/api/posts` | Yes | Create post `{text,image}` |
-| POST | `/api/posts/:id/like` | Yes | Like/unlike |
+| GET | `/api/auth/me` | Yes | Current user (session check) |
+| GET | `/api/posts?page&limit&sort=latest\|foryou&author=` | No | Paginated feed `{posts,page,hasMore,total}` |
+| POST | `/api/posts` | Yes | Create post `{text,image}` (either field enough) |
+| POST | `/api/posts/:id/like` | Yes | Like/unlike (atomic) |
 | POST | `/api/posts/:id/comments` | Yes | Comment `{text}` |
+| DELETE | `/api/posts/:id` | Yes | Delete own post |
+| DELETE | `/api/posts/:id/comments/:commentId` | Yes | Delete comment (comment/post owner) |
 | GET | `/api/health` | No | Health check |
 
 ## Deployment
@@ -76,7 +78,7 @@ VITE_API_URL=http://localhost:5000/api
 2. Root Directory: `backend`
 3. Build Command: `npm install`
 4. Start Command: `npm start`
-5. Environment variables: `MONGODB_URI`, `JWT_SECRET`, `CLIENT_URL=<your Vercel URL>` (Render sets `PORT` automatically).
+5. Environment variables: `MONGODB_URI`, `JWT_SECRET`, `CLIENT_URL=<your exact Vercel URL>` (comma-separated for multiple origins; CORS allows only these + `http://localhost:5173`. Render sets `PORT` automatically).
 
 ### 3. Frontend on Vercel
 1. Import the GitHub repo.
@@ -84,6 +86,14 @@ VITE_API_URL=http://localhost:5000/api
 3. Framework Preset: Vite (build `npm run build`, output `dist`).
 4. Environment variable: `VITE_API_URL=https://<your-render-service>.onrender.com/api`
 5. Deploy, then set Render `CLIENT_URL` to the Vercel URL and redeploy backend if needed.
+
+## Seed demo data (optional)
+```bash
+cd backend
+npm run seed          # inserts 3 demo users + 8 sample posts; skips if already seeded
+npm run seed -- --force   # re-seed demo posts
+```
+Demo users: `aarav.codes`, `meera.frames`, `kabir.eats` (`*@example.com`, password `password123`). Only seed demo/dev databases, or change the passwords after.
 
 ## Author
 Panvee Naidu — final-year B.Tech CSE (Cybersecurity), SRM University-AP.

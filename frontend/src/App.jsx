@@ -1,86 +1,732 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api';
+import TopBar from './components/TopBar';
+import AuthModal from './components/AuthModal';
+import Composer from './components/Composer';
+import PostCard, { idOf } from './components/PostCard';
+import SkeletonCard from './components/SkeletonCard';
+import Toast from './components/Toast';
 
-const initials = (name='?') => name.slice(0,2).toUpperCase();
-const timeAgo = (date) => new Date(date).toLocaleString([], {dateStyle:'medium', timeStyle:'short'});
+const PAGE_LIMIT = 10;
+const EMPTY_AUTH_FORM = { username: '', email: '', password: '' };
 
-export default function App(){
-  const [user,setUser]=useState(()=>JSON.parse(localStorage.getItem('user')||'null'));
-  const [posts,setPosts]=useState([]);
-  const [mode,setMode]=useState('login');
-  const [form,setForm]=useState({username:'',email:'',password:''});
-  const [text,setText]=useState(''); const [image,setImage]=useState('');
-  const [comments,setComments]=useState({});
-  const [error,setError]=useState(''); const [loading,setLoading]=useState(true);
+function normalizeUser(user) {
+  if (!user || typeof user !== 'object' || !user.username) return null;
+  return { ...user, id: user.id || user._id || '' };
+}
 
-  const load=async()=>{try{setPosts(await api('/posts'));}catch(e){setError(e.message)}finally{setLoading(false)}};
-  useEffect(()=>{load()},[]);
+function loadStoredUser() {
+  try {
+    const raw = localStorage.getItem('user');
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || !parsed.username) {
+      localStorage.removeItem('user');
+      return null;
+    }
+    if (!localStorage.getItem('token')) {
+      localStorage.removeItem('user');
+      return null;
+    }
+    return normalizeUser(parsed);
+  } catch {
+    localStorage.removeItem('user');
+    return null;
+  }
+}
 
-  const auth=async(e)=>{e.preventDefault();setError('');try{
-    const data=await api(`/auth/${mode}`,{method:'POST',body:JSON.stringify(form)});
-    localStorage.setItem('token',data.token);localStorage.setItem('user',JSON.stringify(data.user));setUser(data.user);
-  }catch(err){setError(err.message)}};
+/** Accept { posts, page, hasMore, total } and, defensively, a bare array. */
+function normalizeFeed(data, requestedPage) {
+  if (Array.isArray(data)) {
+    return { posts: data, page: requestedPage, hasMore: false, total: data.length };
+  }
+  const posts = Array.isArray(data?.posts) ? data.posts : [];
+  return {
+    posts,
+    page: typeof data?.page === 'number' ? data.page : requestedPage,
+    hasMore: typeof data?.hasMore === 'boolean' ? data.hasMore : posts.length >= PAGE_LIMIT,
+    total: typeof data?.total === 'number' ? data.total : posts.length,
+  };
+}
 
-  const logout=()=>{localStorage.removeItem('token');localStorage.removeItem('user');setUser(null)};
+function dedupePosts(list) {
+  const seen = new Set();
+  return list.filter((post) => {
+    const id = String(post?._id ?? '');
+    if (!id || seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
+}
 
-  const onImage=(e)=>{const file=e.target.files[0];if(!file)return;
-    if(file.size>2*1024*1024){setError('Image must be under 2MB');return}
-    const reader=new FileReader();reader.onload=()=>setImage(reader.result);reader.readAsDataURL(file);};
+function mergePosts(first, second) {
+  return dedupePosts([...first, ...second]);
+}
 
-  const create=async(e)=>{e.preventDefault();setError('');try{
-    const post=await api('/posts',{method:'POST',body:JSON.stringify({text,image})});
-    setPosts([post,...posts]);setText('');setImage('');
-  }catch(err){setError(err.message)}};
+async function fetchFeedPage(page, sort, author) {
+  const params = new URLSearchParams({
+    page: String(page),
+    limit: String(PAGE_LIMIT),
+    sort,
+  });
+  if (author) params.set('author', author);
+  const data = await api(`/posts?${params.toString()}`);
+  return normalizeFeed(data, page);
+}
 
-  const like=async(id)=>{if(!user){setError('Login to like posts');return}try{
-    const updated=await api(`/posts/${id}/like`,{method:'POST'});setPosts(posts.map(p=>p._id===id?updated:p));
-  }catch(e){setError(e.message)}};
+function addPending(setter, ref, id) {
+  ref.current.add(id);
+  setter(new Set(ref.current));
+}
 
-  const comment=async(id)=>{if(!user){setError('Login to comment');return}try{
-    const updated=await api(`/posts/${id}/comments`,{method:'POST',body:JSON.stringify({text:comments[id]||''})});
-    setPosts(posts.map(p=>p._id===id?updated:p));setComments({...comments,[id]:''});
-  }catch(e){setError(e.message)}};
+function removePending(setter, ref, id) {
+  ref.current.delete(id);
+  setter(new Set(ref.current));
+}
 
-  return <div className="shell">
-    <header><div className="brand"><span>3W</span><div><h1>Social</h1><p>Share moments with everyone</p></div></div>
-      {user?<div className="session"><div className="avatar">{initials(user.username)}</div><b>@{user.username}</b><button className="ghost" onClick={logout}>Logout</button></div>:<span className="badge">Public feed</span>}
-    </header>
+export default function App() {
+  const [user, setUser] = useState(loadStoredUser);
+  const [posts, setPosts] = useState([]);
+  const [sort, setSort] = useState('foryou');
+  const [authorFilter, setAuthorFilter] = useState(null);
+  const [page, setPage] = useState(1);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingInitial, setLoadingInitial] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [showWakingHint, setShowWakingHint] = useState(false);
+  const [feedError, setFeedError] = useState('');
+  const [pendingNewPosts, setPendingNewPosts] = useState([]);
+  const [toasts, setToasts] = useState([]);
 
-    {error&&<div className="error">{error}<button onClick={()=>setError('')}>×</button></div>}
+  const [authOpen, setAuthOpen] = useState(false);
+  const [authMode, setAuthMode] = useState('login');
+  const [authForm, setAuthForm] = useState(EMPTY_AUTH_FORM);
+  const [authError, setAuthError] = useState('');
+  const [authSubmitting, setAuthSubmitting] = useState(false);
 
-    <main>
-      <aside>
-        {!user?<section className="card auth"><h2>{mode==='login'?'Welcome back':'Create account'}</h2>
-          <form onSubmit={auth}>
-            {mode==='register'&&<input placeholder="Username" value={form.username} onChange={e=>setForm({...form,username:e.target.value})} required/>}
-            <input type="email" placeholder="Email" value={form.email} onChange={e=>setForm({...form,email:e.target.value})} required/>
-            <input type="password" placeholder="Password" value={form.password} onChange={e=>setForm({...form,password:e.target.value})} required/>
-            <button className="primary">{mode==='login'?'Login':'Register'}</button>
-          </form>
-          <p>{mode==='login'?'New here?':'Already registered?'} <button className="link" onClick={()=>setMode(mode==='login'?'register':'login')}>{mode==='login'?'Create account':'Login'}</button></p>
-        </section>:
-        <section className="card composer"><h2>Create post</h2><form onSubmit={create}>
-          <textarea placeholder={`What's happening, ${user.username}?`} value={text} onChange={e=>setText(e.target.value)} maxLength="1000" required/>
-          <input placeholder="Image URL (optional)" value={image.startsWith('data:')?'':image} onChange={e=>setImage(e.target.value)}/>
-          <label className="upload">Upload image<input type="file" accept="image/*" onChange={onImage}/></label>
-          {image&&<img className="preview" src={image} alt="Preview"/>}
-          <button className="primary">Post</button>
-        </form></section>}
-        <section className="card hint"><b>How it works</b><p>Anyone can view the feed. Login to post, like and comment. Your username is saved with every action.</p></section>
-      </aside>
+  const [pendingLikes, setPendingLikes] = useState(() => new Set());
+  const [pendingComments, setPendingComments] = useState(() => new Set());
+  const [pendingDeletes, setPendingDeletes] = useState(() => new Set());
+  const [pendingCommentDeletes, setPendingCommentDeletes] = useState(() => new Set());
 
-      <section className="feed"><div className="feedHead"><h2>Feed</h2><button className="ghost" onClick={load}>Refresh</button></div>
-        {loading?<div className="card empty">Loading posts…</div>:posts.length===0?<div className="card empty">No posts yet. Be the first to share.</div>:
-        posts.map(post=><article className="card post" key={post._id}>
-          <div className="postHead"><div className="avatar">{initials(post.username)}</div><div><b>@{post.username}</b><small>{timeAgo(post.createdAt)}</small></div></div>
-          <p className="postText">{post.text}</p>
-          {post.image&&<img className="postImage" src={post.image} alt="Post"/>}
-          <div className="actions"><button onClick={()=>like(post._id)}>♥ {post.likes.length} Like</button><span>💬 {post.comments.length} Comments</span></div>
-          <div className="comments">{post.comments.map(c=><div key={c._id}><b>@{c.username}</b> {c.text}</div>)}</div>
-          <div className="commentBox"><input placeholder={user?'Write a comment…':'Login to comment'} value={comments[post._id]||''} onChange={e=>setComments({...comments,[post._id]:e.target.value})} onKeyDown={e=>e.key==='Enter'&&comment(post._id)}/><button onClick={()=>comment(post._id)}>Comment</button></div>
-        </article>)}
-      </section>
-    </main>
-    <footer>Built for 3W Business Round 1 · React · Express · MongoDB</footer>
-  </div>
+  const stateRef = useRef({});
+  const feedSeqRef = useRef(0);
+  const loadingMoreRef = useRef(false);
+  const pollingRef = useRef(false);
+  const refreshingRef = useRef(false);
+  const sentinelRef = useRef(null);
+  const toastIdRef = useRef(0);
+  const hashHandledRef = useRef(false);
+  const pendingLikesRef = useRef(new Set());
+  const pendingCommentsRef = useRef(new Set());
+  const pendingDeletesRef = useRef(new Set());
+  const pendingCommentDeletesRef = useRef(new Set());
+
+  // Keep a ref mirror of the latest state for intervals/observers/callbacks.
+  useEffect(() => {
+    stateRef.current = { user, posts, sort, authorFilter, page, hasMore, loadingInitial };
+  });
+
+  const showToast = useCallback((message) => {
+    const id = ++toastIdRef.current;
+    setToasts((prev) => [...prev.slice(-2), { id, message }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((toast) => toast.id !== id));
+    }, 3500);
+  }, []);
+
+  const toastError = useCallback(
+    (err) => {
+      // A 401 already produced the "Session expired" toast via auth-expired.
+      if (err?.status !== 401) showToast(err?.message || 'Something went wrong. Please try again.');
+    },
+    [showToast],
+  );
+
+  const clearSession = useCallback((clearForm = true) => {
+    localStorage.removeItem('token');
+    localStorage.removeItem('user');
+    setUser(null);
+    if (clearForm) {
+      setAuthForm(EMPTY_AUTH_FORM);
+      setAuthError('');
+    }
+  }, []);
+
+  // Verify a stored session on mount; fail silently if it is no longer valid.
+  useEffect(() => {
+    const token = localStorage.getItem('token');
+    if (!token) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const data = await api('/auth/me', { suppressAuthExpired: true });
+        const freshUser = normalizeUser(data?.user || data);
+        if (!cancelled && freshUser?.username && localStorage.getItem('token') === token) {
+          localStorage.setItem('user', JSON.stringify(freshUser));
+          setUser(freshUser);
+        }
+      } catch {
+        if (!cancelled && localStorage.getItem('token') === token) {
+          clearSession(false);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [clearSession]);
+
+  // Session expired mid-use (api.js cleared storage and dispatched this).
+  useEffect(() => {
+    const onAuthExpired = () => {
+      const wasLoggedIn = Boolean(stateRef.current.user);
+      clearSession(true);
+      if (wasLoggedIn) showToast('Session expired');
+    };
+    window.addEventListener('auth-expired', onAuthExpired);
+    return () => window.removeEventListener('auth-expired', onAuthExpired);
+  }, [clearSession, showToast]);
+
+  const loadFirstPage = useCallback(
+    async (mode = 'initial') => {
+      if (mode === 'refresh' && refreshingRef.current) return;
+      if (mode === 'refresh') refreshingRef.current = true;
+      const seq = ++feedSeqRef.current;
+      const { sort: sortVal, authorFilter: authorVal } = stateRef.current;
+      if (mode === 'initial') {
+        setLoadingInitial(true);
+        setPosts([]);
+        setPage(1);
+        setHasMore(false);
+        setPendingNewPosts([]);
+      } else {
+        setRefreshing(true);
+      }
+      setFeedError('');
+      try {
+        const data = await fetchFeedPage(1, sortVal, authorVal);
+        if (seq !== feedSeqRef.current) return;
+        setPosts(dedupePosts(data.posts));
+        setPage(data.page || 1);
+        setHasMore(data.hasMore);
+        setPendingNewPosts([]);
+      } catch (err) {
+        if (seq !== feedSeqRef.current) return;
+        if (mode === 'initial') setFeedError(err.message);
+        else toastError(err);
+      } finally {
+        if (mode === 'refresh') refreshingRef.current = false;
+        if (seq === feedSeqRef.current) {
+          setLoadingInitial(false);
+          setRefreshing(false);
+        }
+      }
+    },
+    [toastError],
+  );
+
+  // Initial load, and reload whenever the tab or author filter changes.
+  useEffect(() => {
+    loadFirstPage('initial');
+  }, [sort, authorFilter, loadFirstPage]);
+
+  // "Waking up server…" hint if the first load is slow (cold start).
+  useEffect(() => {
+    if (!loadingInitial) {
+      setShowWakingHint(false);
+      return undefined;
+    }
+    const timer = setTimeout(() => setShowWakingHint(true), 3000);
+    return () => clearTimeout(timer);
+  }, [loadingInitial]);
+
+  const loadMore = useCallback(async () => {
+    const { sort: sortVal, authorFilter: authorVal, page: currentPage, hasMore: more, loadingInitial: initial } =
+      stateRef.current;
+    if (!more || initial || loadingMoreRef.current) return;
+    loadingMoreRef.current = true;
+    setLoadingMore(true);
+    const seq = feedSeqRef.current;
+    try {
+      const data = await fetchFeedPage(currentPage + 1, sortVal, authorVal);
+      if (seq !== feedSeqRef.current) return;
+      setPosts((prev) => mergePosts(prev, data.posts));
+      setPage(data.page || currentPage + 1);
+      setHasMore(data.hasMore);
+    } catch (err) {
+      if (seq === feedSeqRef.current) toastError(err);
+    } finally {
+      loadingMoreRef.current = false;
+      setLoadingMore(false);
+    }
+  }, [toastError]);
+
+  // Infinite scroll.
+  useEffect(() => {
+    const sentinel = sentinelRef.current;
+    if (!sentinel || !hasMore) return undefined;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) loadMore();
+      },
+      { rootMargin: '400px 0px' },
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [hasMore, loadingInitial, posts.length, loadMore]);
+
+  // Poll for newer posts every 30s while the tab is visible. Never
+  // auto-insert (that would jump the scroll) — offer a pill instead.
+  useEffect(() => {
+    const tick = async () => {
+      if (document.hidden || pollingRef.current) return;
+      const { sort: sortVal, authorFilter: authorVal, posts: current, loadingInitial: initial } =
+        stateRef.current;
+      if (initial) return;
+      pollingRef.current = true;
+      const seq = feedSeqRef.current;
+      try {
+        const data = await fetchFeedPage(1, sortVal, authorVal);
+        if (seq !== feedSeqRef.current) return;
+        const currentIds = new Set(stateRef.current.posts.map((post) => String(post._id)));
+        const newestLoaded = current.reduce(
+          (max, post) => Math.max(max, new Date(post.createdAt).getTime() || 0),
+          0,
+        );
+        const newer = data.posts.filter(
+          (post) =>
+            !currentIds.has(String(post._id)) &&
+            (current.length === 0 || (new Date(post.createdAt).getTime() || 0) > newestLoaded),
+        );
+        if (newer.length > 0) {
+          setPendingNewPosts((prev) => mergePosts(newer, prev));
+        }
+      } catch {
+        // Polling failures are silent; the next tick retries.
+      } finally {
+        pollingRef.current = false;
+      }
+    };
+    const interval = setInterval(tick, 30000);
+    return () => clearInterval(interval);
+  }, [sort, authorFilter]);
+
+  // If opened via a shared #post-<id> link, scroll to that post once loaded.
+  useEffect(() => {
+    if (hashHandledRef.current || loadingInitial || posts.length === 0) return;
+    const match = window.location.hash.match(/^#post-(.+)$/);
+    if (!match) {
+      hashHandledRef.current = true;
+      return;
+    }
+    const el = document.getElementById(`post-${match[1]}`);
+    if (el) {
+      hashHandledRef.current = true;
+      el.scrollIntoView({ block: 'center' });
+    }
+  }, [posts, loadingInitial]);
+
+  const openAuth = useCallback((mode = 'login') => {
+    setAuthMode(mode);
+    setAuthError('');
+    setAuthOpen(true);
+  }, []);
+
+  const requireAuth = useCallback(() => openAuth('login'), [openAuth]);
+  const closeAuth = useCallback(() => setAuthOpen(false), []);
+
+  const handleAuthSubmit = async (e) => {
+    e.preventDefault();
+    if (authSubmitting) return;
+    setAuthSubmitting(true);
+    setAuthError('');
+    try {
+      const payload =
+        authMode === 'register'
+          ? {
+              username: authForm.username.trim(),
+              email: authForm.email.trim(),
+              password: authForm.password,
+            }
+          : { email: authForm.email.trim(), password: authForm.password };
+      const data = await api(`/auth/${authMode}`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+        suppressAuthExpired: true,
+      });
+      if (!data?.token || !data?.user) {
+        throw new Error('Unexpected response from the server. Please try again.');
+      }
+      const loggedInUser = normalizeUser(data.user);
+      localStorage.setItem('token', data.token);
+      localStorage.setItem('user', JSON.stringify(loggedInUser));
+      setUser(loggedInUser);
+      setAuthForm(EMPTY_AUTH_FORM);
+      setAuthError('');
+      setAuthOpen(false);
+      showToast(authMode === 'register' ? 'Account created' : 'Logged in');
+    } catch (err) {
+      setAuthError(err.message);
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
+
+  const handleLogout = () => {
+    clearSession(true);
+    showToast('Logged out');
+  };
+
+  const handleSortChange = (next) => {
+    if (next === sort) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    setSort(next);
+    window.scrollTo({ top: 0 });
+  };
+
+  const handleAuthorClick = useCallback((username) => {
+    if (!username) return;
+    setAuthorFilter((prev) => (prev === username ? prev : username));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  const handleLogoClick = () => {
+    if (sort === 'foryou' && !authorFilter) {
+      loadFirstPage('refresh');
+    } else {
+      setAuthorFilter(null);
+      setSort('foryou');
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleNewPostsClick = () => {
+    setPosts((prev) => mergePosts(pendingNewPosts, prev));
+    setPendingNewPosts([]);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleCreatePost = async ({ text, image }) => {
+    const payload = {};
+    if (text) payload.text = text;
+    if (image) payload.image = image;
+    try {
+      const data = await api('/posts', { method: 'POST', body: JSON.stringify(payload) });
+      const post = data?.post || data;
+      if (post?._id) {
+        if (!authorFilter || post.username === authorFilter) {
+          setPosts((prev) => mergePosts([post], prev));
+        }
+      } else {
+        loadFirstPage('refresh');
+      }
+      showToast('Post published');
+    } catch (err) {
+      toastError(err);
+      throw err;
+    }
+  };
+
+  const handleLike = async (post, { likeOnly = false } = {}) => {
+    if (!user) {
+      requireAuth();
+      return;
+    }
+    const id = String(post._id);
+    if (pendingLikesRef.current.has(id)) return;
+    const current = stateRef.current.posts.find((p) => String(p._id) === id) || post;
+    const currentLikes = Array.isArray(current.likes) ? current.likes : [];
+    const alreadyLiked = currentLikes.some((likeId) => idOf(likeId) === String(user.id));
+    if (likeOnly && alreadyLiked) return;
+
+    const optimisticLikes = alreadyLiked
+      ? currentLikes.filter((likeId) => idOf(likeId) !== String(user.id))
+      : [...currentLikes, user.id];
+    setPosts((prev) =>
+      prev.map((p) => (String(p._id) === id ? { ...p, likes: optimisticLikes } : p)),
+    );
+
+    addPending(setPendingLikes, pendingLikesRef, id);
+    try {
+      const data = await api(`/posts/${id}/like`, { method: 'POST' });
+      const updated = data?.post || data;
+      if (updated?._id) {
+        setPosts((prev) => prev.map((p) => (String(p._id) === id ? updated : p)));
+      } else if (Array.isArray(updated?.likes)) {
+        setPosts((prev) =>
+          prev.map((p) => (String(p._id) === id ? { ...p, likes: updated.likes } : p)),
+        );
+      }
+    } catch (err) {
+      // Roll back just the likes, preserving any other concurrent changes.
+      setPosts((prev) =>
+        prev.map((p) => (String(p._id) === id ? { ...p, likes: currentLikes } : p)),
+      );
+      toastError(err);
+    } finally {
+      removePending(setPendingLikes, pendingLikesRef, id);
+    }
+  };
+
+  const handleComment = async (post, text) => {
+    if (!user) {
+      requireAuth();
+      throw new Error('Log in to comment');
+    }
+    const id = String(post._id);
+    if (pendingCommentsRef.current.has(id)) throw new Error('Comment already sending');
+    addPending(setPendingComments, pendingCommentsRef, id);
+    try {
+      const data = await api(`/posts/${id}/comments`, {
+        method: 'POST',
+        body: JSON.stringify({ text }),
+      });
+      const updated = data?.post || data;
+      if (updated?._id && Array.isArray(updated.comments)) {
+        setPosts((prev) => prev.map((p) => (String(p._id) === id ? updated : p)));
+      } else {
+        const comment =
+          updated?._id && updated?.text
+            ? updated
+            : {
+                _id: `local-${Date.now()}`,
+                user: user.id,
+                username: user.username,
+                text,
+                createdAt: new Date().toISOString(),
+              };
+        setPosts((prev) =>
+          prev.map((p) => {
+            if (String(p._id) !== id) return p;
+            const comments = Array.isArray(p.comments) ? p.comments : [];
+            if (comments.some((c) => String(c._id) === String(comment._id))) return p;
+            return { ...p, comments: [...comments, comment] };
+          }),
+        );
+      }
+    } catch (err) {
+      toastError(err);
+      throw err;
+    } finally {
+      removePending(setPendingComments, pendingCommentsRef, id);
+    }
+  };
+
+  const handleDeletePost = async (post) => {
+    const id = String(post._id);
+    if (pendingDeletesRef.current.has(id)) return;
+    addPending(setPendingDeletes, pendingDeletesRef, id);
+    try {
+      await api(`/posts/${id}`, { method: 'DELETE' });
+      setPosts((prev) => prev.filter((p) => String(p._id) !== id));
+      showToast('Post deleted');
+    } catch (err) {
+      toastError(err);
+    } finally {
+      removePending(setPendingDeletes, pendingDeletesRef, id);
+    }
+  };
+
+  const handleDeleteComment = async (post, comment) => {
+    const postId = String(post._id);
+    const commentId = String(comment._id);
+    if (pendingCommentDeletesRef.current.has(commentId)) return;
+    addPending(setPendingCommentDeletes, pendingCommentDeletesRef, commentId);
+    try {
+      const data = await api(`/posts/${postId}/comments/${commentId}`, { method: 'DELETE' });
+      const updated = data?.post || data;
+      if (updated?._id && Array.isArray(updated.comments)) {
+        setPosts((prev) => prev.map((p) => (String(p._id) === postId ? updated : p)));
+      } else {
+        setPosts((prev) =>
+          prev.map((p) =>
+            String(p._id) === postId
+              ? {
+                  ...p,
+                  comments: (Array.isArray(p.comments) ? p.comments : []).filter(
+                    (c) => String(c._id) !== commentId,
+                  ),
+                }
+              : p,
+          ),
+        );
+      }
+      showToast('Comment deleted');
+    } catch (err) {
+      toastError(err);
+    } finally {
+      removePending(setPendingCommentDeletes, pendingCommentDeletesRef, commentId);
+    }
+  };
+
+  return (
+    <div className="app">
+      <TopBar
+        user={user}
+        sort={sort}
+        onSortChange={handleSortChange}
+        onLogoClick={handleLogoClick}
+        onLoginClick={() => openAuth('login')}
+        onLogout={handleLogout}
+        onUsernameClick={handleAuthorClick}
+      />
+
+      {pendingNewPosts.length > 0 && (
+        <button type="button" className="new-posts-pill" onClick={handleNewPostsClick}>
+          New posts ↑
+        </button>
+      )}
+
+      <main className="feed-column">
+        <Composer
+          user={user}
+          onCreate={handleCreatePost}
+          onRequireAuth={requireAuth}
+          showToast={showToast}
+        />
+
+        <div className="feed-toolbar">
+          {authorFilter ? (
+            <span className="author-pill">
+              Showing posts by @{authorFilter}
+              <button
+                type="button"
+                className="author-pill-clear"
+                aria-label={`Clear filter for @${authorFilter}`}
+                onClick={() => setAuthorFilter(null)}
+              >
+                ×
+              </button>
+            </span>
+          ) : (
+            <span />
+          )}
+          <button
+            type="button"
+            className="btn btn-ghost btn-small refresh-btn"
+            disabled={refreshing || loadingInitial}
+            onClick={() => loadFirstPage('refresh')}
+          >
+            <svg
+              className={refreshing ? 'icon spin' : 'icon'}
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+              <path d="M21 3v6h-6" />
+            </svg>
+            {refreshing ? 'Refreshing…' : 'Refresh'}
+          </button>
+        </div>
+
+        {showWakingHint && loadingInitial && (
+          <p className="waking-hint">Waking up server… this can take a few seconds.</p>
+        )}
+
+        {feedError && !loadingInitial && (
+          <div className="card empty-state" role="alert">
+            <p>{feedError}</p>
+            <button
+              type="button"
+              className="btn btn-primary btn-small"
+              disabled={refreshing}
+              onClick={() => loadFirstPage('initial')}
+            >
+              Try again
+            </button>
+          </div>
+        )}
+
+        {loadingInitial ? (
+          <div className="feed" aria-label="Loading posts">
+            <SkeletonCard withImage />
+            <SkeletonCard />
+            <SkeletonCard withImage />
+          </div>
+        ) : (
+          <>
+            {posts.length === 0 && !feedError ? (
+              <div className="card empty-state">
+                <p>
+                  {authorFilter
+                    ? `No posts by @${authorFilter} yet.`
+                    : 'No posts yet. Be the first to share something.'}
+                </p>
+                {authorFilter && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-small"
+                    onClick={() => setAuthorFilter(null)}
+                  >
+                    Show all posts
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="feed">
+                {posts.map((post) => (
+                  <PostCard
+                    key={post._id}
+                    post={post}
+                    user={user}
+                    likePending={pendingLikes.has(String(post._id))}
+                    commentPending={pendingComments.has(String(post._id))}
+                    deletePending={pendingDeletes.has(String(post._id))}
+                    commentDeletePending={pendingCommentDeletes}
+                    onLike={handleLike}
+                    onDelete={handleDeletePost}
+                    onComment={handleComment}
+                    onDeleteComment={handleDeleteComment}
+                    onAuthorClick={handleAuthorClick}
+                    onRequireAuth={requireAuth}
+                    showToast={showToast}
+                  />
+                ))}
+                {loadingMore && (
+                  <>
+                    <SkeletonCard />
+                    <SkeletonCard withImage />
+                  </>
+                )}
+              </div>
+            )}
+
+            <div ref={sentinelRef} className="scroll-sentinel" aria-hidden="true" />
+            {posts.length > 0 && !hasMore && !loadingMore && (
+              <p className="feed-end">You&apos;re all caught up</p>
+            )}
+          </>
+        )}
+
+        <footer className="footer">3W Social · React · Express · MongoDB</footer>
+      </main>
+
+      {authOpen && (
+        <AuthModal
+          mode={authMode}
+          form={authForm}
+          error={authError}
+          submitting={authSubmitting}
+          onModeChange={(mode) => {
+            setAuthMode(mode);
+            setAuthError('');
+          }}
+          onFormChange={setAuthForm}
+          onSubmit={handleAuthSubmit}
+          onClose={closeAuth}
+        />
+      )}
+
+      <Toast toasts={toasts} />
+    </div>
+  );
 }
