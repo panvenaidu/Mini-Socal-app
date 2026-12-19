@@ -12,7 +12,8 @@ const app = express();
 // (needed for the rate limiter below to be per-user, not per-proxy).
 app.set('trust proxy', 1);
 
-app.use(helmet());
+app.disable('x-powered-by');
+app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
 
 // CORS: only the origins listed in CLIENT_URL (comma-separated) plus the
 // local Vite dev server. No wildcard subdomains.
@@ -22,7 +23,7 @@ const allowedOrigins = [
       .split(',')
       .map((origin) => origin.trim())
       .filter(Boolean),
-    'http://localhost:5173',
+    ...(process.env.NODE_ENV === 'production' ? [] : ['http://localhost:5173']),
   ]),
 ];
 
@@ -85,7 +86,24 @@ app.get('/api/health', (req, res) => {
 });
 
 app.use('/api/auth', authRateLimit, require('./routes/auth'));
-app.use('/api/posts', require('./routes/posts'));
+// Write limiter: 60 mutating requests / 15 min / IP (spam/storage DoS).
+const writeAttempts = new Map();
+function writeRateLimit(req, res, next) {
+  if (req.method === 'GET') return next();
+  const now = Date.now();
+  const ip = req.ip || req.socket.remoteAddress || 'unknown';
+  let entry = writeAttempts.get(ip);
+  if (!entry || now >= entry.resetAt) {
+    entry = { count: 0, resetAt: now + AUTH_RATE_WINDOW_MS };
+    writeAttempts.set(ip, entry);
+  }
+  entry.count += 1;
+  if (entry.count > 60) {
+    return res.status(429).json({ message: 'Too many requests, please try again later' });
+  }
+  return next();
+}
+app.use('/api/posts', writeRateLimit, require('./routes/posts'));
 
 app.use((req, res) => {
   res.status(404).json({ message: 'Route not found' });
@@ -117,6 +135,10 @@ const PORT = process.env.PORT || 5000;
 // Only connect + listen when run directly (`node server.js`).
 // When required (e.g. by tests), just export the app.
 if (require.main === module) {
+  if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32) {
+    console.error('JWT_SECRET must be set and at least 32 characters');
+    process.exit(1);
+  }
   connectDB()
     .then(() => {
       app.listen(PORT, () => {

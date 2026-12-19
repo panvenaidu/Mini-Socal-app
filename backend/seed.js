@@ -6,10 +6,8 @@
  *                           # demo posts already exist)
  *   npm run seed -- --force # delete existing demo posts and reseed them
  *
- * Demo accounts (all share the same password):
- *   aarav.codes  / aarav@example.com  / password123
- *   meera.frames / meera@example.com  / password123
- *   kabir.eats   / kabir@example.com  / password123
+ * Demo accounts: aarav.codes, meera.frames, kabir.eats (*@example.com).
+ * Set SEED_DEMO_PASSWORD (>=12 chars) in env; never use a known password in prod.
  *
  * Requires MONGODB_URI in backend/.env (see .env.example).
  */
@@ -22,7 +20,11 @@ const connectDB = require('./config/db');
 const User = require('./models/User');
 const Post = require('./models/Post');
 
-const DEMO_PASSWORD = 'password123';
+const DEMO_PASSWORD = process.env.SEED_DEMO_PASSWORD;
+if (!DEMO_PASSWORD || DEMO_PASSWORD.length < 12) {
+  console.error('Set SEED_DEMO_PASSWORD (at least 12 characters) before seeding.');
+  process.exit(1);
+}
 
 const DEMO_USERS = [
   { username: 'aarav.codes', email: 'aarav@example.com' },

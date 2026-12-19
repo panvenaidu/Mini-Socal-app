@@ -93,7 +93,7 @@ cd backend
 npm run seed          # inserts 3 demo users + 8 sample posts; skips if already seeded
 npm run seed -- --force   # re-seed demo posts
 ```
-Demo users: `aarav.codes`, `meera.frames`, `kabir.eats` (`*@example.com`, password `password123`). Only seed demo/dev databases, or change the passwords after.
+Demo users: `aarav.codes`, `meera.frames`, `kabir.eats` (`*@example.com`). Set `SEED_DEMO_PASSWORD` (>=12 chars) before seeding; never seed production with a known password.
 
 ## Author
 Panvee Naidu — final-year B.Tech CSE (Cybersecurity), SRM University-AP.

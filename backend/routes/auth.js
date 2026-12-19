@@ -15,7 +15,7 @@ function signToken(user) {
   return jwt.sign(
     { id: user._id, username: user.username, email: user.email },
     process.env.JWT_SECRET,
-    { expiresIn: '7d' }
+    { expiresIn: '7d', algorithm: 'HS256' }
   );
 }
 
@@ -52,14 +52,14 @@ router.post('/register', async (req, res) => {
       });
     }
 
-    if (!EMAIL_REGEX.test(cleanEmail)) {
+    if (cleanEmail.length > 254 || !EMAIL_REGEX.test(cleanEmail)) {
       return res.status(400).json({ message: 'Invalid email address' });
     }
 
-    if (password.length < 6) {
+    if (password.length < 8 || password.length > 128) {
       return res
         .status(400)
-        .json({ message: 'Password must be at least 6 characters' });
+        .json({ message: 'Password must be 8-128 characters' });
     }
 
     const usernameLower = cleanUsername.toLowerCase();
@@ -121,9 +121,15 @@ router.post('/login', async (req, res) => {
     }
 
     const cleanEmail = email.trim().toLowerCase();
+    if (cleanEmail.length > 254 || password.length > 128) {
+      return res.status(401).json({ message: 'Invalid email or password' });
+    }
     const user = await User.findOne({ email: cleanEmail });
-
-    if (!user || !(await bcrypt.compare(password, user.password))) {
+    // Always run bcrypt (dummy hash when user is absent) to avoid
+    // timing-based account enumeration.
+    const hash = user ? user.password : '$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy';
+    const ok = await bcrypt.compare(password, hash);
+    if (!user || !ok) {
       return res
         .status(401)
         .json({ message: 'Invalid email or password' });

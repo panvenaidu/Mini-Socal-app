@@ -11,7 +11,7 @@ const MAX_COMMENT_LENGTH = 500;
 // ~2.8MB of characters; a 2MB image is ~2.67M chars once base64-encoded.
 const MAX_IMAGE_LENGTH = Math.floor(2.8 * 1024 * 1024);
 
-const HTTP_IMAGE_REGEX = /^https?:\/\/\S+$/i;
+
 const DATA_IMAGE_REGEX =
   /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i;
 
@@ -34,7 +34,7 @@ router.get('/', async (req, res) => {
     const parsedPage = parseInt(req.query.page, 10);
     const parsedLimit = parseInt(req.query.limit, 10);
 
-    const page = Number.isNaN(parsedPage) ? 1 : Math.max(1, parsedPage);
+    const page = Number.isNaN(parsedPage) ? 1 : Math.min(1000, Math.max(1, parsedPage));
     const limit = Number.isNaN(parsedLimit)
       ? 10
       : Math.min(50, Math.max(1, parsedLimit));
@@ -42,7 +42,7 @@ router.get('/', async (req, res) => {
     const sort = req.query.sort === 'foryou' ? 'foryou' : 'latest';
 
     const filter = {};
-    if (typeof req.query.author === 'string' && req.query.author.trim()) {
+    if (typeof req.query.author === 'string' && req.query.author.trim() && req.query.author.trim().length <= 30) {
       // Exact username match, case-insensitive.
       filter.username = {
         $regex: `^${escapeRegExp(req.query.author.trim())}$`,
@@ -134,14 +134,24 @@ router.post('/', auth, async (req, res) => {
           .json({ message: 'Image too large (max ~2MB)' });
       }
 
-      const isAllowedImage =
-        HTTP_IMAGE_REGEX.test(cleanImage) ||
-        DATA_IMAGE_REGEX.test(cleanImage);
+      let isAllowedImage = DATA_IMAGE_REGEX.test(cleanImage);
+      if (!isAllowedImage) {
+        try {
+          const url = new URL(cleanImage);
+          const host = url.hostname.toLowerCase();
+          const privateHost =
+            host === 'localhost' || host.endsWith('.local') ||
+            /^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|0\.)/.test(host) ||
+            host === '::1' || host.startsWith('[');
+          isAllowedImage =
+            url.protocol === 'https:' && !url.username && !url.password && !privateHost;
+        } catch { isAllowedImage = false; }
+      }
 
       if (!isAllowedImage) {
         return res.status(400).json({
           message:
-            'Image must be an http(s) URL or a base64 png/jpeg/webp/gif data URI',
+            'Image must be an https URL or a base64 png/jpeg/webp/gif data URI',
         });
       }
     }
