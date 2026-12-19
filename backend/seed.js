@@ -32,13 +32,25 @@ const DEMO_USERS = [
   { username: 'kabir.eats', email: 'kabir@example.com' },
 ];
 
+const DEMO_LIKERS = [
+  'isha.reads','rohan.runs','sana.sketches','vikram.views','ananya.eats',
+  'dev.builds','priya.plants','arjun.frames','kavya.codes','nikhil.notes',
+  'tara.travels','manav.music','ria.rides','aditi.arts','suraj.stories',
+].map((username) => ({ username, email: `${username}@example.com` }));
+
 function unsplash(photoId) {
   return `https://images.unsplash.com/${photoId}?auto=format&fit=crop&w=1080&q=80`;
 }
 
-function hoursAgo(hours) {
-  return new Date(Date.now() - hours * 60 * 60 * 1000);
+function minutesAgo(minutes) {
+  return new Date(Date.now() - minutes * 60 * 1000);
 }
+
+const ALL_DEMO_USERS = [...DEMO_USERS, ...DEMO_LIKERS];
+const likers = (count, author) =>
+  ALL_DEMO_USERS.filter((u) => u.username !== author)
+    .slice(0, count)
+    .map((u) => u.username);
 
 // author/likes/comments reference demo usernames; resolved to user docs below.
 const DEMO_POSTS = [
@@ -46,88 +58,90 @@ const DEMO_POSTS = [
     author: 'meera.frames',
     text: 'Chased the light up the ridge this morning. Worth every step. 🏔️',
     image: unsplash('photo-1506905925346-21bda4d32df4'),
-    likes: ['aarav.codes', 'kabir.eats'],
+    likes: likers(14, 'meera.frames'),
     comments: [
       { user: 'kabir.eats', text: 'This view never gets old. Where is this?' },
       { user: 'aarav.codes', text: 'Wallpaper material, honestly.' },
     ],
-    createdAt: hoursAgo(2),
+    createdAt: minutesAgo(15),
   },
   {
     author: 'kabir.eats',
     text: 'Sunday done right: slow breakfast, strong coffee, zero plans. ☕',
     image: unsplash('photo-1495474472287-4d71bcdd2085'),
-    likes: ['meera.frames'],
+    likes: likers(6, 'kabir.eats'),
     comments: [
       { user: 'meera.frames', text: 'That latte art though 👀' },
     ],
-    createdAt: hoursAgo(5),
+    createdAt: minutesAgo(60),
   },
   {
     author: 'aarav.codes',
     text: 'Shipped my first full-stack app today. Auth, feed, likes, comments — the whole thing. Small win, big feeling. 🚀',
     image: '',
-    likes: ['meera.frames', 'kabir.eats'],
+    likes: likers(18, 'aarav.codes'),
     comments: [
       { user: 'meera.frames', text: 'Congrats! Demo link when?' },
       { user: 'kabir.eats', text: 'Proud of you. Celebratory biryani on me.' },
-      { user: 'aarav.codes', text: 'Link coming soon, polishing the UI first.' },
     ],
-    createdAt: hoursAgo(9),
+    createdAt: minutesAgo(240),
   },
   {
     author: 'meera.frames',
     text: 'Fog rolling over the hills at dawn. Some mornings the camera does all the work.',
     image: unsplash('photo-1470071459604-3b5ec3a7fe05'),
-    likes: ['aarav.codes'],
-    comments: [],
-    createdAt: hoursAgo(26),
+    likes: likers(3, 'meera.frames'),
+    comments: [
+      { user: 'isha.reads', text: 'That fog layer is unreal.' },
+      { user: 'rohan.runs', text: 'Early mornings hit different up there.' },
+    ],
+    createdAt: minutesAgo(540),
   },
   {
     author: 'kabir.eats',
     text: 'Tried making a proper grain bowl at home. Verdict: restaurant quality, home effort. Recipe in comments if anyone wants it.',
     image: unsplash('photo-1512621776951-a57141f2eefd'),
-    likes: ['aarav.codes', 'meera.frames'],
+    likes: likers(9, 'kabir.eats'),
     comments: [
       { user: 'aarav.codes', text: 'Yes please, drop the recipe.' },
     ],
-    createdAt: hoursAgo(31),
+    createdAt: minutesAgo(1440),
   },
   {
     author: 'aarav.codes',
     text: 'Forest walks > debugging sessions. Recharged and ready for the week. 🌲',
     image: unsplash('photo-1441974231531-c6227db76b6e'),
-    likes: ['meera.frames', 'kabir.eats'],
+    likes: likers(12, 'aarav.codes'),
     comments: [
       { user: 'kabir.eats', text: 'Take me next time.' },
     ],
-    createdAt: hoursAgo(49),
+    createdAt: minutesAgo(2160),
   },
   {
     author: 'kabir.eats',
     text: 'Grill night with the crew. Charred, smoky, perfect. 🔥',
     image: unsplash('photo-1555939594-58d7cb561ad1'),
-    likes: ['aarav.codes'],
+    likes: likers(5, 'kabir.eats'),
     comments: [
       { user: 'meera.frames', text: 'I can almost smell this photo.' },
       { user: 'aarav.codes', text: 'Save me a plate next time.' },
     ],
-    createdAt: hoursAgo(74),
+    createdAt: minutesAgo(2880),
   },
   {
     author: 'meera.frames',
     text: 'Golden hour over the lake. No filter needed when nature shows off like this.',
-    image: unsplash('photo-1500530855697-b586d89ba3ee'),
-    likes: ['kabir.eats'],
+    image: unsplash('photo-1501785888041-af3ef285b470'),
+    likes: likers(2, 'meera.frames'),
     comments: [],
-    createdAt: hoursAgo(98),
+    createdAt: minutesAgo(4320),
   },
 ];
 
 async function findOrCreateDemoUsers() {
   const usersByUsername = {};
 
-  for (const demo of DEMO_USERS) {
+  for (const demo of ALL_DEMO_USERS) {
     let user = await User.findOne({
       $or: [
         { email: demo.email },

@@ -23,9 +23,9 @@ export default function Composer({ user, onCreate, onRequireAuth, showToast }) {
   if (!user) {
     return (
       <button type="button" className="card composer-teaser" onClick={onRequireAuth}>
-        <Avatar username="?" />
-        <span className="composer-teaser-text">Log in to post</span>
-        <span className="btn btn-primary btn-small">Log in</span>
+        <span className="composer-teaser-text">
+          Join the conversation to post, like, and comment
+        </span>
       </button>
     );
   }

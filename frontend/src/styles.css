@@ -898,6 +898,8 @@ button:disabled {
 }
 
 .skeleton-image {
+  width: 100%;
+  display: block;
   margin-top: 16px;
   aspect-ratio: 4 / 5;
   max-height: 420px;
