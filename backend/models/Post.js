@@ -45,6 +45,10 @@ const postSchema = new mongoose.Schema(
       default: '',
       trim: true,
     },
+    editedAt: {
+      type: Date,
+      default: null,
+    },
     likes: [
       {
         type: mongoose.Schema.Types.ObjectId,
