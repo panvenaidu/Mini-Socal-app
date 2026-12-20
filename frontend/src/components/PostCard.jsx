@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { Avatar } from './Composer';
+import { Avatar } from '../utils/avatar';
+import { renderRichText } from '../utils/richText';
 import { fullDate, timeAgo } from '../utils/timeAgo';
+
+const LONG_TEXT_THRESHOLD = 340;
+const MAX_TEXT = 1000;
 
 export function idOf(value) {
   if (!value) return '';
@@ -42,6 +46,23 @@ function CommentIcon() {
   );
 }
 
+function BookmarkIcon({ filled }) {
+  return (
+    <svg
+      className="icon"
+      viewBox="0 0 24 24"
+      fill={filled ? 'currentColor' : 'none'}
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M19 21 12 16l-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2Z" />
+    </svg>
+  );
+}
+
 function ShareIcon() {
   return (
     <svg
@@ -64,26 +85,42 @@ function ShareIcon() {
 export default function PostCard({
   post,
   user,
+  saved,
   likePending,
   commentPending,
   deletePending,
+  editPending,
   commentDeletePending,
   onLike,
+  onEdit,
   onDelete,
+  onToggleSave,
   onComment,
   onDeleteComment,
   onAuthorClick,
+  onTagClick,
+  onImageClick,
   onRequireAuth,
   showToast,
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [editText, setEditText] = useState(post.text || '');
+  const [textExpanded, setTextExpanded] = useState(false);
   const [commentsExpanded, setCommentsExpanded] = useState(false);
   const [commentText, setCommentText] = useState('');
   const [imageErrorSrc, setImageErrorSrc] = useState('');
   const [heartPop, setHeartPop] = useState(0);
   const commentInputRef = useRef(null);
   const menuWrapRef = useRef(null);
+  const tapTimerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (tapTimerRef.current) clearTimeout(tapTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (!menuOpen) return undefined;
@@ -104,6 +141,7 @@ export default function PostCard({
   }, [menuOpen]);
 
   const likes = Array.isArray(post.likes) ? post.likes : [];
+  const likedBy = Array.isArray(post.likedBy) ? post.likedBy : [];
   const comments = Array.isArray(post.comments) ? post.comments : [];
   const liked = Boolean(user) && likes.some((id) => idOf(id) === String(user.id));
   const isOwnPost =
@@ -111,20 +149,48 @@ export default function PostCard({
     (idOf(post.author) === String(user.id) || post.username === user.username);
   const showImage = Boolean(post.image) && imageErrorSrc !== post.image;
 
+  const isLongText = Boolean(post.text) && post.text.length > LONG_TEXT_THRESHOLD;
+  const displayedText =
+    isLongText && !textExpanded
+      ? `${post.text.slice(0, LONG_TEXT_THRESHOLD).trimEnd()}…`
+      : post.text;
+
   const visibleComments = commentsExpanded ? comments : comments.slice(-2);
   const hiddenCount = comments.length - visibleComments.length;
 
-  const handleDoubleClickImage = () => {
-    if (!user) {
-      onRequireAuth();
+  // Distinguish single click (open lightbox) from double click (heart-pop like).
+  const handleImageClick = () => {
+    if (tapTimerRef.current) {
+      clearTimeout(tapTimerRef.current);
+      tapTimerRef.current = null;
+      if (!user) {
+        onRequireAuth();
+        return;
+      }
+      setHeartPop((n) => n + 1);
+      if (!liked && !likePending) onLike(post, { likeOnly: true });
       return;
     }
-    setHeartPop((n) => n + 1);
-    if (!liked && !likePending) onLike(post, { likeOnly: true });
+    tapTimerRef.current = setTimeout(() => {
+      tapTimerRef.current = null;
+      onImageClick?.(post);
+    }, 220);
   };
 
   const handleShare = async () => {
     const url = `${window.location.origin}/#post-${post._id}`;
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          title: `@${post.username} on 3W Social`,
+          text: post.text ? post.text.slice(0, 120) : 'Check out this post on 3W Social',
+          url,
+        });
+        return;
+      } catch (err) {
+        if (err?.name === 'AbortError') return;
+      }
+    }
     try {
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(url);
@@ -141,6 +207,22 @@ export default function PostCard({
       showToast('Link copied');
     } catch {
       showToast('Could not copy the link.');
+    }
+  };
+
+  const submitEdit = async (e) => {
+    e?.preventDefault();
+    const clean = editText.trim();
+    if ((!clean && !post.image) || editPending) return;
+    if (clean === (post.text || '').trim()) {
+      setEditing(false);
+      return;
+    }
+    try {
+      await onEdit(post, clean);
+      setEditing(false);
+    } catch {
+      // Error already toasted by App
     }
   };
 
@@ -164,6 +246,10 @@ export default function PostCard({
     commentInputRef.current?.focus();
   };
 
+  const otherLikesCount = Math.max(0, likes.length - likedBy.length);
+  const shownLikers = likedBy.slice(0, 2);
+  const remainingNamed = Math.max(0, likedBy.length - shownLikers.length) + otherLikesCount;
+
   return (
     <article className="card post" id={`post-${post._id}`}>
       <div className="post-head">
@@ -178,6 +264,7 @@ export default function PostCard({
             <span className="post-username">@{post.username}</span>
             <span className="post-time" title={fullDate(post.createdAt)}>
               {timeAgo(post.createdAt)}
+              {post.editedAt ? ' · edited' : ''}
             </span>
           </span>
         </button>
@@ -190,7 +277,7 @@ export default function PostCard({
               aria-label="Post options"
               aria-haspopup="menu"
               aria-expanded={menuOpen}
-              disabled={deletePending}
+              disabled={deletePending || editPending}
               onClick={() => setMenuOpen((open) => !open)}
             >
               ⋯
@@ -200,9 +287,23 @@ export default function PostCard({
                 <button
                   type="button"
                   role="menuitem"
+                  className="post-menu-item"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setConfirmingDelete(false);
+                    setEditText(post.text || '');
+                    setEditing(true);
+                  }}
+                >
+                  Edit post
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
                   className="post-menu-item danger"
                   onClick={() => {
                     setMenuOpen(false);
+                    setEditing(false);
                     setConfirmingDelete(true);
                   }}
                 >
@@ -236,10 +337,70 @@ export default function PostCard({
         </div>
       )}
 
-      {post.text && <p className="post-text">{post.text}</p>}
+      {editing ? (
+        <form className="edit-post-form" onSubmit={submitEdit}>
+          <textarea
+            className="edit-post-textarea"
+            value={editText}
+            maxLength={MAX_TEXT}
+            rows={3}
+            disabled={editPending}
+            onChange={(e) => setEditText(e.target.value)}
+            onKeyDown={(e) => {
+              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                e.preventDefault();
+                submitEdit();
+              } else if (e.key === 'Escape') {
+                setEditing(false);
+              }
+            }}
+            aria-label="Edit post text"
+            autoFocus
+          />
+          <div className="edit-post-actions">
+            <span className="edit-char-count">
+              {editText.length}/{MAX_TEXT}
+            </span>
+            <button
+              type="button"
+              className="btn btn-ghost btn-small"
+              disabled={editPending}
+              onClick={() => setEditing(false)}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="btn btn-primary btn-small"
+              disabled={editPending || (!editText.trim() && !post.image)}
+            >
+              {editPending ? 'Saving…' : 'Save'}
+            </button>
+          </div>
+        </form>
+      ) : (
+        post.text && (
+          <p className="post-text">
+            {renderRichText(displayedText, { onTagClick, onAuthorClick })}
+            {isLongText && (
+              <button
+                type="button"
+                className="link-btn read-more-btn"
+                onClick={() => setTextExpanded((v) => !v)}
+              >
+                {textExpanded ? ' Show less' : ' Read more'}
+              </button>
+            )}
+          </p>
+        )
+      )}
 
       {showImage && (
-        <div className="post-image-wrap" onDoubleClick={handleDoubleClickImage}>
+        <div
+          className="post-image-wrap"
+          onClick={handleImageClick}
+          title="Click to expand · Double-click to like"
+        >
           <img
             className="post-image"
             src={post.image}
@@ -266,21 +427,60 @@ export default function PostCard({
           aria-label={liked ? 'Unlike post' : 'Like post'}
         >
           <HeartIcon filled={liked} />
-          <span>
-            {likes.length} {likes.length === 1 ? 'like' : 'likes'}
-          </span>
+          <span>{likes.length}</span>
         </button>
-        <button type="button" className="action-btn" onClick={focusComment} aria-label="Comment on post">
+
+        <button
+          type="button"
+          className="action-btn"
+          onClick={focusComment}
+          aria-label="Comment on post"
+        >
           <CommentIcon />
-          <span>
-            {comments.length} {comments.length === 1 ? 'comment' : 'comments'}
-          </span>
+          <span>{comments.length}</span>
         </button>
-        <button type="button" className="action-btn action-share" onClick={handleShare} aria-label="Copy link to post">
+
+        <button
+          type="button"
+          className={saved ? 'action-btn saved' : 'action-btn'}
+          onClick={() => onToggleSave(post)}
+          aria-pressed={saved}
+          aria-label={saved ? 'Remove from saved' : 'Save post'}
+          title={saved ? 'Saved' : 'Save post'}
+        >
+          <BookmarkIcon filled={saved} />
+        </button>
+
+        <button
+          type="button"
+          className="action-btn action-share"
+          onClick={handleShare}
+          aria-label="Share post"
+        >
           <ShareIcon />
           <span>Share</span>
         </button>
       </div>
+
+      {shownLikers.length > 0 && (
+        <p className="liked-by-strip">
+          Liked by{' '}
+          {shownLikers.map((name, idx) => (
+            <span key={name}>
+              {idx > 0 && (remainingNamed > 0 ? ', ' : ' and ')}
+              <button
+                type="button"
+                className="liked-by-user"
+                onClick={() => onAuthorClick(name)}
+              >
+                @{name}
+              </button>
+            </span>
+          ))}
+          {remainingNamed > 0 &&
+            ` and ${remainingNamed} ${remainingNamed === 1 ? 'other' : 'others'}`}
+        </p>
+      )}
 
       {comments.length > 0 && (
         <div className="comments">
@@ -320,7 +520,7 @@ export default function PostCard({
                   >
                     @{comment.username}
                   </button>{' '}
-                  {comment.text}{' '}
+                  {renderRichText(comment.text, { onTagClick, onAuthorClick })}{' '}
                   <span className="comment-time" title={fullDate(comment.createdAt)}>
                     {timeAgo(comment.createdAt)}
                   </span>
@@ -362,7 +562,7 @@ export default function PostCard({
           className="btn btn-primary btn-small"
           disabled={!user || commentPending || commentText.trim().length === 0}
         >
-          {commentPending ? 'Posting…' : 'Comment'}
+          {commentPending ? 'Posting…' : 'Post'}
         </button>
       </form>
     </article>
