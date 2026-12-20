@@ -3,6 +3,7 @@ require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
+const mongoose = require('mongoose');
 
 const connectDB = require('./config/db');
 
@@ -42,67 +43,67 @@ app.use(
 
 app.use(express.json({ limit: '4mb' }));
 
-// Simple in-memory rate limit for auth routes: 20 requests / 15 min / IP.
-// Fine for a single instance; resets on restart.
+// Simple in-memory rate limiters (per IP, 15-minute window).
+const RATE_WINDOW_MS = 15 * 60 * 1000;
 const AUTH_RATE_LIMIT = 20;
-const AUTH_RATE_WINDOW_MS = 15 * 60 * 1000;
+const WRITE_RATE_LIMIT = 60;
 const authAttempts = new Map(); // ip -> { count, resetAt }
+const writeAttempts = new Map(); // ip -> { count, resetAt }
 
-function authRateLimit(req, res, next) {
-  const now = Date.now();
-  const ip = req.ip || req.socket.remoteAddress || 'unknown';
-  let entry = authAttempts.get(ip);
+function makeRateLimiter(store, maxRequests, { skipReads = false } = {}) {
+  return function rateLimiter(req, res, next) {
+    if (skipReads && req.method === 'GET') return next();
+    const now = Date.now();
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    let entry = store.get(ip);
 
-  if (!entry || now >= entry.resetAt) {
-    entry = { count: 0, resetAt: now + AUTH_RATE_WINDOW_MS };
-    authAttempts.set(ip, entry);
-  }
+    if (!entry || now >= entry.resetAt) {
+      entry = { count: 0, resetAt: now + RATE_WINDOW_MS };
+      store.set(ip, entry);
+    }
 
-  entry.count += 1;
+    entry.count += 1;
 
-  if (entry.count > AUTH_RATE_LIMIT) {
-    return res
-      .status(429)
-      .json({ message: 'Too many requests, please try again later' });
-  }
+    if (entry.count > maxRequests) {
+      const retryAfterSec = Math.max(1, Math.ceil((entry.resetAt - now) / 1000));
+      res.set('Retry-After', String(retryAfterSec));
+      return res
+        .status(429)
+        .json({ message: 'Too many requests, please try again later' });
+    }
 
-  return next();
+    return next();
+  };
 }
 
-// Occasionally drop expired entries so the map does not grow forever.
+// Periodically prune expired entries from both maps so memory stays bounded.
 setInterval(() => {
   const now = Date.now();
-  for (const [ip, entry] of authAttempts) {
-    if (now >= entry.resetAt) authAttempts.delete(ip);
+  for (const store of [authAttempts, writeAttempts]) {
+    for (const [ip, entry] of store) {
+      if (now >= entry.resetAt) store.delete(ip);
+    }
   }
-}, AUTH_RATE_WINDOW_MS).unref();
+}, RATE_WINDOW_MS).unref();
+
+const authRateLimit = makeRateLimiter(authAttempts, AUTH_RATE_LIMIT);
+const writeRateLimit = makeRateLimiter(writeAttempts, WRITE_RATE_LIMIT, {
+  skipReads: true,
+});
 
 app.get('/', (req, res) => {
   res.json({ message: '3W Social API running' });
 });
 
 app.get('/api/health', (req, res) => {
-  res.json({ status: 'ok' });
+  res.json({
+    status: 'ok',
+    db: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected',
+    uptime: Math.floor(process.uptime()),
+  });
 });
 
 app.use('/api/auth', authRateLimit, require('./routes/auth'));
-// Write limiter: 60 mutating requests / 15 min / IP (spam/storage DoS).
-const writeAttempts = new Map();
-function writeRateLimit(req, res, next) {
-  if (req.method === 'GET') return next();
-  const now = Date.now();
-  const ip = req.ip || req.socket.remoteAddress || 'unknown';
-  let entry = writeAttempts.get(ip);
-  if (!entry || now >= entry.resetAt) {
-    entry = { count: 0, resetAt: now + AUTH_RATE_WINDOW_MS };
-    writeAttempts.set(ip, entry);
-  }
-  entry.count += 1;
-  if (entry.count > 60) {
-    return res.status(429).json({ message: 'Too many requests, please try again later' });
-  }
-  return next();
-}
 app.use('/api/posts', writeRateLimit, require('./routes/posts'));
 
 app.use((req, res) => {
