@@ -19,6 +19,7 @@ const bcrypt = require('bcryptjs');
 const connectDB = require('./config/db');
 const User = require('./models/User');
 const Post = require('./models/Post');
+const Follow = require('./models/Follow');
 
 const DEMO_PASSWORD = process.env.SEED_DEMO_PASSWORD;
 if (!DEMO_PASSWORD || DEMO_PASSWORD.length < 12) {
@@ -27,9 +28,30 @@ if (!DEMO_PASSWORD || DEMO_PASSWORD.length < 12) {
 }
 
 const DEMO_USERS = [
-  { username: 'aarav.codes', email: 'aarav@example.com' },
-  { username: 'meera.frames', email: 'meera@example.com' },
-  { username: 'kabir.eats', email: 'kabir@example.com' },
+  {
+    username: 'aarav.codes',
+    email: 'aarav@example.com',
+    displayName: 'Aarav Sharma',
+    bio: 'Building full-stack web apps with React, Node, and MongoDB. Coffee & trail walks.',
+    location: 'Bengaluru, India',
+    website: 'https://github.com/panvenaidu/Mini-Socal-app',
+  },
+  {
+    username: 'meera.frames',
+    email: 'meera@example.com',
+    displayName: 'Meera Nair',
+    bio: 'Early mornings, mountain fog, and quiet landscapes. Chasing natural light.',
+    location: 'Munnar, India',
+    website: '',
+  },
+  {
+    username: 'kabir.eats',
+    email: 'kabir@example.com',
+    displayName: 'Kabir Mehta',
+    bio: 'Slow breakfasts, strong coffee, and weekend grill nights with the crew.',
+    location: 'Hyderabad, India',
+    website: '',
+  },
 ];
 
 const DEMO_LIKERS = [
@@ -150,11 +172,23 @@ async function findOrCreateDemoUsers() {
     });
 
     if (user) {
+      let changed = false;
+      for (const field of ['displayName', 'bio', 'location', 'website']) {
+        if (demo[field] && !user[field]) {
+          user[field] = demo[field];
+          changed = true;
+        }
+      }
+      if (changed) await user.save();
       console.log(`Demo user exists: ${user.username} (${user.email})`);
     } else {
       user = await User.create({
         username: demo.username,
         email: demo.email,
+        displayName: demo.displayName || '',
+        bio: demo.bio || '',
+        location: demo.location || '',
+        website: demo.website || '',
         password: await bcrypt.hash(DEMO_PASSWORD, 10),
       });
       console.log(`Created demo user: ${user.username} (${user.email})`);
@@ -213,6 +247,35 @@ async function seed() {
 
   const inserted = await Post.insertMany(posts);
   console.log(`Inserted ${inserted.length} demo post(s).`);
+
+  // Seed mutual demo follow edges idempotently.
+  const followPairs = [
+    ['aarav.codes', 'meera.frames'],
+    ['aarav.codes', 'kabir.eats'],
+    ['meera.frames', 'kabir.eats'],
+    ['meera.frames', 'aarav.codes'],
+    ['kabir.eats', 'meera.frames'],
+  ];
+  for (const [from, to] of followPairs) {
+    const follower = usersByUsername[from];
+    const target = usersByUsername[to];
+    if (!follower || !target) continue;
+    await Follow.updateOne(
+      { follower: follower._id, targetUsernameLower: target.username.toLowerCase() },
+      {
+        $setOnInsert: {
+          follower: follower._id,
+          followerUsername: follower.username,
+          targetUsername: target.username,
+          targetUsernameLower: target.username.toLowerCase(),
+          targetUser: target._id,
+        },
+      },
+      { upsert: true }
+    );
+  }
+  console.log(`Ensured ${followPairs.length} demo follow edge(s).`);
+
   console.log(
     `Demo login: ${DEMO_USERS[0].email} / ${DEMO_PASSWORD} ` +
       '(same password for all demo users)'
