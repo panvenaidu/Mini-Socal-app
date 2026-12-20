@@ -2,18 +2,29 @@ const express = require('express');
 const mongoose = require('mongoose');
 
 const Post = require('../models/Post');
+const User = require('../models/User');
 const auth = require('../middleware/auth');
 
 const router = express.Router();
 
 const MAX_TEXT_LENGTH = 1000;
 const MAX_COMMENT_LENGTH = 500;
+const MAX_SEARCH_LENGTH = 80;
+const MAX_TAG_LENGTH = 40;
 // ~2.8MB of characters; a 2MB image is ~2.67M chars once base64-encoded.
 const MAX_IMAGE_LENGTH = Math.floor(2.8 * 1024 * 1024);
 
-
 const DATA_IMAGE_REGEX =
   /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i;
+const HASHTAG_REGEX = /#([A-Za-z0-9_]{1,40})/g;
+
+// Short-lived cache for trending/community stats (keeps Atlas M0 fast).
+const TRENDING_TTL_MS = 30 * 1000;
+let trendingCache = { data: null, expiresAt: 0 };
+
+function invalidateTrendingCache() {
+  trendingCache = { data: null, expiresAt: 0 };
+}
 
 function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -28,40 +39,210 @@ function serverError(res, err) {
   return res.status(500).json({ message: 'Internal server error' });
 }
 
-// GET /api/posts?page=1&limit=10&sort=latest|foryou&author=<username>
+function toPlainPost(post) {
+  return post && typeof post.toObject === 'function' ? post.toObject() : { ...post };
+}
+
+/**
+ * Attach `likedBy: string[]` (usernames of active users who liked each post)
+ * without altering the `likes` ObjectId array, so legacy/deleted user likes
+ * still preserve exact counts.
+ */
+async function attachLikedBy(posts) {
+  const list = Array.isArray(posts) ? posts.map(toPlainPost) : [];
+  if (list.length === 0) return list;
+
+  const uniqueIds = new Set();
+  for (const post of list) {
+    if (Array.isArray(post.likes)) {
+      for (const id of post.likes) {
+        if (id && mongoose.isValidObjectId(id)) {
+          uniqueIds.add(String(id));
+        }
+      }
+    }
+  }
+
+  if (uniqueIds.size === 0) {
+    return list.map((p) => ({ ...p, likedBy: [] }));
+  }
+
+  const users = await User.find({ _id: { $in: [...uniqueIds] } })
+    .select('username')
+    .lean();
+  const usernameById = new Map(users.map((u) => [String(u._id), u.username]));
+
+  return list.map((post) => {
+    const likedBy = [];
+    if (Array.isArray(post.likes)) {
+      for (const id of post.likes) {
+        const name = usernameById.get(String(id));
+        if (name) likedBy.push(name);
+      }
+    }
+    return { ...post, likedBy };
+  });
+}
+
+async function attachLikedByOne(post) {
+  const [enriched] = await attachLikedBy([post]);
+  return enriched;
+}
+
+// GET /api/posts/trending
+router.get('/trending', async (req, res) => {
+  try {
+    const now = Date.now();
+    if (trendingCache.data && now < trendingCache.expiresAt) {
+      return res.json(trendingCache.data);
+    }
+
+    const [recentPosts, authorAgg, totalsAgg] = await Promise.all([
+      Post.find({}, { text: 1 }).sort({ createdAt: -1 }).limit(200).lean(),
+      Post.aggregate([
+        {
+          $group: {
+            _id: { $toLower: '$username' },
+            username: { $first: '$username' },
+            postCount: { $sum: 1 },
+            totalLikes: { $sum: { $size: { $ifNull: ['$likes', []] } } },
+            totalComments: { $sum: { $size: { $ifNull: ['$comments', []] } } },
+          },
+        },
+        { $sort: { totalLikes: -1, postCount: -1 } },
+        { $limit: 5 },
+        {
+          $project: {
+            _id: 0,
+            username: 1,
+            postCount: 1,
+            totalLikes: 1,
+            totalComments: 1,
+          },
+        },
+      ]),
+      Post.aggregate([
+        {
+          $group: {
+            _id: null,
+            totalPosts: { $sum: 1 },
+            totalLikes: { $sum: { $size: { $ifNull: ['$likes', []] } } },
+            totalComments: { $sum: { $size: { $ifNull: ['$comments', []] } } },
+          },
+        },
+        { $project: { _id: 0, totalPosts: 1, totalLikes: 1, totalComments: 1 } },
+      ]),
+    ]);
+
+    const tagCounts = new Map();
+    for (const post of recentPosts) {
+      if (!post.text) continue;
+      const seenInPost = new Set();
+      let match;
+      HASHTAG_REGEX.lastIndex = 0;
+      while ((match = HASHTAG_REGEX.exec(post.text)) !== null) {
+        const tag = match[1].toLowerCase();
+        if (!seenInPost.has(tag)) {
+          seenInPost.add(tag);
+          tagCounts.set(tag, (tagCounts.get(tag) || 0) + 1);
+        }
+      }
+    }
+
+    const tags = [...tagCounts.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .slice(0, 8)
+      .map(([tag, count]) => ({ tag, count }));
+
+    const stats = totalsAgg[0] || {
+      totalPosts: 0,
+      totalLikes: 0,
+      totalComments: 0,
+    };
+
+    const data = { tags, authors: authorAgg, stats };
+    trendingCache = { data, expiresAt: now + TRENDING_TTL_MS };
+    return res.json(data);
+  } catch (err) {
+    return serverError(res, err);
+  }
+});
+
+// GET /api/posts?page=1&limit=10&sort=latest|foryou&author=<username>&q=<search>&tag=<hashtag>
 router.get('/', async (req, res) => {
   try {
     const parsedPage = parseInt(req.query.page, 10);
     const parsedLimit = parseInt(req.query.limit, 10);
 
-    const page = Number.isNaN(parsedPage) ? 1 : Math.min(1000, Math.max(1, parsedPage));
+    const page = Number.isNaN(parsedPage)
+      ? 1
+      : Math.min(1000, Math.max(1, parsedPage));
     const limit = Number.isNaN(parsedLimit)
       ? 10
       : Math.min(50, Math.max(1, parsedLimit));
     const skip = (page - 1) * limit;
     const sort = req.query.sort === 'foryou' ? 'foryou' : 'latest';
 
-    const filter = {};
-    if (typeof req.query.author === 'string' && req.query.author.trim() && req.query.author.trim().length <= 30) {
-      // Exact username match, case-insensitive.
-      filter.username = {
-        $regex: `^${escapeRegExp(req.query.author.trim())}$`,
-        $options: 'i',
-      };
+    const andConditions = [];
+    let authorQuery = '';
+
+    if (
+      typeof req.query.author === 'string' &&
+      req.query.author.trim() &&
+      req.query.author.trim().length <= 30
+    ) {
+      authorQuery = req.query.author.trim();
+      andConditions.push({
+        username: {
+          $regex: `^${escapeRegExp(authorQuery)}$`,
+          $options: 'i',
+        },
+      });
     }
 
-    let posts;
+    if (typeof req.query.tag === 'string') {
+      const cleanTag = req.query.tag.trim().replace(/^#/, '');
+      if (cleanTag && cleanTag.length <= MAX_TAG_LENGTH && /^[A-Za-z0-9_]+$/.test(cleanTag)) {
+        andConditions.push({
+          text: {
+            $regex: `#${escapeRegExp(cleanTag)}(?![A-Za-z0-9_])`,
+            $options: 'i',
+          },
+        });
+      }
+    }
+
+    if (typeof req.query.q === 'string') {
+      const cleanQ = req.query.q.trim().slice(0, MAX_SEARCH_LENGTH);
+      if (cleanQ) {
+        const rx = { $regex: escapeRegExp(cleanQ), $options: 'i' };
+        andConditions.push({
+          $or: [{ text: rx }, { username: rx }, { 'comments.text': rx }],
+        });
+      }
+    }
+
+    const filter =
+      andConditions.length === 0
+        ? {}
+        : andConditions.length === 1
+          ? andConditions[0]
+          : { $and: andConditions };
+
+    let rawPosts;
     let total;
 
     if (sort === 'foryou') {
-      // Rank by engagement: likes * 2 + comments * 3, newest wins ties.
-      [posts, total] = await Promise.all([
+      // Time-decayed engagement ranking:
+      // (likes * 2 + comments * 3 + 1) / (ageHours + 2)^1.15
+      [rawPosts, total] = await Promise.all([
         Post.aggregate([
           { $match: filter },
           {
             $addFields: {
-              score: {
+              engagement: {
                 $add: [
+                  1,
                   { $multiply: [{ $size: { $ifNull: ['$likes', []] } }, 2] },
                   {
                     $multiply: [
@@ -71,20 +252,79 @@ router.get('/', async (req, res) => {
                   },
                 ],
               },
+              ageHours: {
+                $max: [
+                  0,
+                  {
+                    $divide: [
+                      { $subtract: ['$$NOW', '$createdAt'] },
+                      1000 * 60 * 60,
+                    ],
+                  },
+                ],
+              },
+            },
+          },
+          {
+            $addFields: {
+              score: {
+                $divide: [
+                  '$engagement',
+                  { $pow: [{ $add: ['$ageHours', 2] }, 1.15] },
+                ],
+              },
             },
           },
           { $sort: { score: -1, createdAt: -1 } },
           { $skip: skip },
           { $limit: limit },
-          { $project: { score: 0 } },
+          { $project: { score: 0, engagement: 0, ageHours: 0 } },
         ]),
         Post.countDocuments(filter),
       ]);
     } else {
-      [posts, total] = await Promise.all([
-        Post.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit),
+      [rawPosts, total] = await Promise.all([
+        Post.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
         Post.countDocuments(filter),
       ]);
+    }
+
+    const posts = await attachLikedBy(rawPosts);
+
+    let authorStats = null;
+    if (authorQuery && page === 1) {
+      const [statsRow] = await Post.aggregate([
+        {
+          $match: {
+            username: {
+              $regex: `^${escapeRegExp(authorQuery)}$`,
+              $options: 'i',
+            },
+          },
+        },
+        {
+          $group: {
+            _id: null,
+            username: { $first: '$username' },
+            postCount: { $sum: 1 },
+            totalLikes: { $sum: { $size: { $ifNull: ['$likes', []] } } },
+            totalComments: { $sum: { $size: { $ifNull: ['$comments', []] } } },
+          },
+        },
+      ]);
+      authorStats = statsRow
+        ? {
+            username: statsRow.username,
+            postCount: statsRow.postCount,
+            totalLikes: statsRow.totalLikes,
+            totalComments: statsRow.totalComments,
+          }
+        : {
+            username: authorQuery,
+            postCount: 0,
+            totalLikes: 0,
+            totalComments: 0,
+          };
     }
 
     return res.json({
@@ -92,7 +332,24 @@ router.get('/', async (req, res) => {
       page,
       hasMore: page * limit < total,
       total,
+      ...(authorStats ? { authorStats } : {}),
     });
+  } catch (err) {
+    return serverError(res, err);
+  }
+});
+
+// GET /api/posts/:id  (single post lookup for deep links)
+router.get('/:id', async (req, res) => {
+  try {
+    if (!isValidId(req.params.id)) {
+      return res.status(400).json({ message: 'Invalid post ID' });
+    }
+    const post = await Post.findById(req.params.id).lean();
+    if (!post) {
+      return res.status(404).json({ message: 'Post not found' });
+    }
+    return res.json(await attachLikedByOne(post));
   } catch (err) {
     return serverError(res, err);
   }
@@ -140,12 +397,21 @@ router.post('/', auth, async (req, res) => {
           const url = new URL(cleanImage);
           const host = url.hostname.toLowerCase();
           const privateHost =
-            host === 'localhost' || host.endsWith('.local') ||
-            /^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|0\.)/.test(host) ||
-            host === '::1' || host.startsWith('[');
+            host === 'localhost' ||
+            host.endsWith('.local') ||
+            /^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|0\.)/.test(
+              host
+            ) ||
+            host === '::1' ||
+            host.startsWith('[');
           isAllowedImage =
-            url.protocol === 'https:' && !url.username && !url.password && !privateHost;
-        } catch { isAllowedImage = false; }
+            url.protocol === 'https:' &&
+            !url.username &&
+            !url.password &&
+            !privateHost;
+        } catch {
+          isAllowedImage = false;
+        }
       }
 
       if (!isAllowedImage) {
@@ -163,7 +429,55 @@ router.post('/', auth, async (req, res) => {
       image: cleanImage,
     });
 
-    return res.status(201).json(post);
+    invalidateTrendingCache();
+    return res.status(201).json(await attachLikedByOne(post));
+  } catch (err) {
+    return serverError(res, err);
+  }
+});
+
+// PATCH /api/posts/:id  (author only — edit post text)
+router.patch('/:id', auth, async (req, res) => {
+  try {
+    if (!isValidId(req.params.id)) {
+      return res.status(400).json({ message: 'Invalid post ID' });
+    }
+
+    const { text } = req.body || {};
+    if (typeof text !== 'string') {
+      return res.status(400).json({ message: 'Text must be a string' });
+    }
+
+    const cleanText = text.trim();
+    if (cleanText.length > MAX_TEXT_LENGTH) {
+      return res.status(400).json({
+        message: `Post text must be at most ${MAX_TEXT_LENGTH} characters`,
+      });
+    }
+
+    const post = await Post.findById(req.params.id);
+    if (!post) {
+      return res.status(404).json({ message: 'Post not found' });
+    }
+
+    if (post.author.toString() !== req.user.id) {
+      return res
+        .status(403)
+        .json({ message: 'You can only edit your own posts' });
+    }
+
+    if (!cleanText && !post.image) {
+      return res
+        .status(400)
+        .json({ message: 'Post must have text or an image' });
+    }
+
+    post.text = cleanText;
+    post.editedAt = new Date();
+    await post.save();
+
+    invalidateTrendingCache();
+    return res.json(await attachLikedByOne(post));
   } catch (err) {
     return serverError(res, err);
   }
@@ -178,11 +492,6 @@ router.post('/:id/like', auth, async (req, res) => {
 
     const userId = req.user.id;
 
-    // Try to add the like first: this only matches if the post exists AND
-    // the user hasn't liked it yet. If it doesn't match, either the post is
-    // missing or the user already liked it, so try removing the like.
-    // Both steps are single atomic updates, so concurrent toggles can't
-    // duplicate a like or lose an update.
     let post = await Post.findOneAndUpdate(
       { _id: req.params.id, likes: { $ne: userId } },
       { $addToSet: { likes: userId } },
@@ -201,7 +510,8 @@ router.post('/:id/like', auth, async (req, res) => {
       return res.status(404).json({ message: 'Post not found' });
     }
 
-    return res.json(post);
+    invalidateTrendingCache();
+    return res.json(await attachLikedByOne(post));
   } catch (err) {
     return serverError(res, err);
   }
@@ -246,7 +556,8 @@ router.post('/:id/comments', auth, async (req, res) => {
       return res.status(404).json({ message: 'Post not found' });
     }
 
-    return res.status(201).json(post);
+    invalidateTrendingCache();
+    return res.status(201).json(await attachLikedByOne(post));
   } catch (err) {
     return serverError(res, err);
   }
@@ -265,10 +576,10 @@ router.delete('/:id', auth, async (req, res) => {
     });
 
     if (deleted) {
+      invalidateTrendingCache();
       return res.json({ message: 'Post deleted' });
     }
 
-    // Not deleted: either it doesn't exist, or it isn't ours.
     const exists = await Post.exists({ _id: req.params.id });
     if (exists) {
       return res
@@ -322,7 +633,8 @@ router.delete('/:id/comments/:commentId', auth, async (req, res) => {
       return res.status(404).json({ message: 'Post not found' });
     }
 
-    return res.json(updated);
+    invalidateTrendingCache();
+    return res.json(await attachLikedByOne(updated));
   } catch (err) {
     return serverError(res, err);
   }
