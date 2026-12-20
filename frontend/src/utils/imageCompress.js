@@ -79,3 +79,41 @@ export async function prepareImageFile(file) {
 
   return { dataUrl: result, compressed: true };
 }
+
+/**
+ * Resize/compress profile avatar or cover banner images to compact data URLs.
+ */
+export async function prepareProfileImage(file, { maxDimension = 512, maxBytes = 500 * 1024 } = {}) {
+  if (!file || !file.type.startsWith('image/')) {
+    throw new Error('Please choose an image file.');
+  }
+  const rawDataUrl = await readAsDataURL(file);
+  const img = await loadImage(rawDataUrl);
+  let { naturalWidth: w, naturalHeight: h } = img;
+  if (w > maxDimension || h > maxDimension) {
+    const scale = maxDimension / Math.max(w, h);
+    w = Math.round(w * scale);
+    h = Math.round(h * scale);
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Could not process that image.');
+  ctx.drawImage(img, 0, 0, w, h);
+
+  const targetLen = Math.floor(maxBytes * 1.35);
+  let quality = 0.86;
+  let result = canvas.toDataURL('image/webp', quality);
+  if (!result.startsWith('data:image/webp')) {
+    result = canvas.toDataURL('image/jpeg', quality);
+  }
+  while (result.length > targetLen && quality > 0.45) {
+    quality -= 0.12;
+    result = canvas.toDataURL('image/jpeg', quality);
+  }
+  if (result.length > Math.floor(maxBytes * 1.45)) {
+    throw new Error('Image is still too large after compression. Try a smaller photo.');
+  }
+  return result;
+}

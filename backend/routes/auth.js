@@ -4,7 +4,9 @@ const jwt = require('jsonwebtoken');
 const mongoose = require('mongoose');
 
 const User = require('../models/User');
+const Follow = require('../models/Follow');
 const auth = require('../middleware/auth');
+const { escapeRegExp } = require('../utils/validators');
 
 const router = express.Router();
 
@@ -19,12 +21,29 @@ function signToken(user) {
   );
 }
 
-function publicUser(user) {
-  return { id: user._id, username: user.username, email: user.email };
+function publicUser(user, extras = {}) {
+  return {
+    id: user._id,
+    username: user.username,
+    email: user.email,
+    displayName: user.displayName || '',
+    bio: user.bio || '',
+    location: user.location || '',
+    website: user.website || '',
+    avatar: user.avatar || '',
+    coverImage: user.coverImage || '',
+    createdAt: user.createdAt || null,
+    ...extras,
+  };
 }
 
-function escapeRegExp(value) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+async function getFollowCounts(user) {
+  const lower = String(user.username || '').toLowerCase();
+  const [followersCount, followingCount] = await Promise.all([
+    Follow.countDocuments({ targetUsernameLower: lower }),
+    Follow.countDocuments({ follower: user._id }),
+  ]);
+  return { followersCount, followingCount };
 }
 
 // POST /api/auth/register
@@ -64,9 +83,6 @@ router.post('/register', async (req, res) => {
 
     const usernameLower = cleanUsername.toLowerCase();
 
-    // Case-insensitive uniqueness for both email and username.
-    // usernameLower covers current users; the anchored case-insensitive
-    // regex also catches legacy users who don't have usernameLower yet.
     const existing = await User.findOne({
       $or: [
         { email: cleanEmail },
@@ -95,10 +111,8 @@ router.post('/register', async (req, res) => {
 
     return res
       .status(201)
-      .json({ token: signToken(user), user: publicUser(user) });
+      .json({ token: signToken(user), user: publicUser(user, { followersCount: 0, followingCount: 0 }) });
   } catch (err) {
-    // Race condition: someone registered the same email/username between
-    // the check above and the insert; the unique index caught it.
     if (err && err.code === 11000) {
       return res
         .status(409)
@@ -125,9 +139,9 @@ router.post('/login', async (req, res) => {
       return res.status(401).json({ message: 'Invalid email or password' });
     }
     const user = await User.findOne({ email: cleanEmail });
-    // Always run bcrypt (dummy hash when user is absent) to avoid
-    // timing-based account enumeration.
-    const hash = user ? user.password : '$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy';
+    const hash = user
+      ? user.password
+      : '$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy';
     const ok = await bcrypt.compare(password, hash);
     if (!user || !ok) {
       return res
@@ -135,7 +149,8 @@ router.post('/login', async (req, res) => {
         .json({ message: 'Invalid email or password' });
     }
 
-    return res.json({ token: signToken(user), user: publicUser(user) });
+    const counts = await getFollowCounts(user);
+    return res.json({ token: signToken(user), user: publicUser(user, counts) });
   } catch (err) {
     console.error(err);
     return res.status(500).json({ message: 'Internal server error' });
@@ -150,12 +165,12 @@ router.get('/me', auth, async (req, res) => {
     }
 
     const user = await User.findById(req.user.id);
-
     if (!user) {
       return res.status(404).json({ message: 'User not found' });
     }
 
-    return res.json({ user: publicUser(user) });
+    const counts = await getFollowCounts(user);
+    return res.json({ user: publicUser(user, counts) });
   } catch (err) {
     console.error(err);
     return res.status(500).json({ message: 'Internal server error' });

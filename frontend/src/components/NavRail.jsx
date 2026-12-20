@@ -9,6 +9,7 @@ import {
   SparkFeedIcon,
   SunIcon,
   UserIcon,
+  UsersIcon,
 } from './Icons';
 
 export default function NavRail({
@@ -48,28 +49,42 @@ export default function NavRail({
             <button
               type="button"
               className={
-                sort === 'foryou' && !isProfileActive
+                sort === 'foryou' && !authorFilter
                   ? 'rail-link active'
                   : 'rail-link'
               }
-              aria-current={sort === 'foryou' && !isProfileActive ? 'page' : undefined}
+              aria-current={sort === 'foryou' && !authorFilter ? 'page' : undefined}
               onClick={() => onSortChange('foryou')}
             >
-              <SparkFeedIcon active={sort === 'foryou' && !isProfileActive} />
+              <SparkFeedIcon active={sort === 'foryou' && !authorFilter} />
               <span className="rail-label">For You</span>
             </button>
 
             <button
               type="button"
               className={
-                sort === 'latest' && !isProfileActive
+                sort === 'following' && !authorFilter
                   ? 'rail-link active'
                   : 'rail-link'
               }
-              aria-current={sort === 'latest' && !isProfileActive ? 'page' : undefined}
+              aria-current={sort === 'following' && !authorFilter ? 'page' : undefined}
+              onClick={() => onSortChange('following')}
+            >
+              <UsersIcon active={sort === 'following' && !authorFilter} />
+              <span className="rail-label">Following</span>
+            </button>
+
+            <button
+              type="button"
+              className={
+                sort === 'latest' && !authorFilter
+                  ? 'rail-link active'
+                  : 'rail-link'
+              }
+              aria-current={sort === 'latest' && !authorFilter ? 'page' : undefined}
               onClick={() => onSortChange('latest')}
             >
-              <ClockIcon active={sort === 'latest' && !isProfileActive} />
+              <ClockIcon active={sort === 'latest' && !authorFilter} />
               <span className="rail-label">Latest</span>
             </button>
 
@@ -128,8 +143,15 @@ export default function NavRail({
                 onClick={onProfileClick}
                 title={`View posts by @${user.username}`}
               >
-                <Avatar username={user.username} size="avatar-sm" />
-                <span className="rail-account-name">@{user.username}</span>
+                <Avatar username={user.username} src={user.avatar} size="avatar-sm" />
+                <span className="rail-account-meta">
+                  <span className="rail-account-name">
+                    {user.displayName || `@${user.username}`}
+                  </span>
+                  {user.displayName && (
+                    <span className="rail-account-handle">@{user.username}</span>
+                  )}
+                </span>
               </button>
               <button
                 type="button"

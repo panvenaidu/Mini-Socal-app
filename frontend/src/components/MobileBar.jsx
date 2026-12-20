@@ -9,6 +9,7 @@ import {
   SearchIcon,
   SparkFeedIcon,
   SunIcon,
+  UsersIcon,
 } from './Icons';
 
 export function MobileTopHeader({
@@ -63,7 +64,7 @@ export function MobileTopHeader({
               aria-label={`Profile @${user.username}`}
               title={`@${user.username}`}
             >
-              <Avatar username={user.username} size="avatar-xs" />
+              <Avatar username={user.username} src={user.avatar} size="avatar-xs" />
             </button>
             <button
               type="button"
@@ -91,7 +92,7 @@ export function MobileTopHeader({
 
 export function MobileBottomNav({ sort, savedCount, onSortChange }) {
   return (
-    <nav className="mobile-bottom-nav" aria-label="Mobile navigation">
+    <nav className="mobile-bottom-nav mobile-bottom-nav-5" aria-label="Mobile navigation">
       <button
         type="button"
         className={sort === 'foryou' ? 'bottom-tab active' : 'bottom-tab'}
@@ -100,6 +101,16 @@ export function MobileBottomNav({ sort, savedCount, onSortChange }) {
       >
         <SparkFeedIcon active={sort === 'foryou'} />
         <span>For You</span>
+      </button>
+
+      <button
+        type="button"
+        className={sort === 'following' ? 'bottom-tab active' : 'bottom-tab'}
+        aria-current={sort === 'following' ? 'page' : undefined}
+        onClick={() => onSortChange('following')}
+      >
+        <UsersIcon active={sort === 'following'} />
+        <span>Following</span>
       </button>
 
       <button

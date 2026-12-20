@@ -78,15 +78,18 @@ export function DiscoverContent({
                     <span className="voice-rank" aria-hidden="true">
                       {index + 1}
                     </span>
-                    <Avatar username={a.username} size="avatar-sm" />
+                    <Avatar username={a.username} src={a.avatar} size="avatar-sm" />
                     <span className="voice-info">
                       <span className="voice-top">
-                        <span className="voice-handle">@{a.username}</span>
+                        <span className="voice-handle">
+                          {a.displayName || `@${a.username}`}
+                        </span>
                         <span className="voice-likes">
                           {a.totalLikes} {a.totalLikes === 1 ? 'like' : 'likes'}
                         </span>
                       </span>
                       <span className="voice-sub">
+                        {a.displayName ? `@${a.username} · ` : ''}
                         {a.postCount} {a.postCount === 1 ? 'post' : 'posts'} ·{' '}
                         {a.totalComments} {a.totalComments === 1 ? 'reply' : 'replies'}
                       </span>

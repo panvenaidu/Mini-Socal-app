@@ -5,6 +5,9 @@ import { MobileBottomNav, MobileTopHeader } from './components/MobileBar';
 import AuthModal from './components/AuthModal';
 import Composer from './components/Composer';
 import PostCard, { idOf } from './components/PostCard';
+import ProfileView from './components/ProfileView';
+import EditProfileModal from './components/EditProfileModal';
+import FollowListModal from './components/FollowListModal';
 import SkeletonCard from './components/SkeletonCard';
 import Toast from './components/Toast';
 import Sidebar, { DiscoverContent } from './components/Sidebar';
@@ -16,6 +19,7 @@ import {
   CloseIcon,
   RefreshIcon,
   SearchIcon,
+  UsersIcon,
 } from './components/Icons';
 import { Avatar } from './utils/avatar';
 
@@ -26,7 +30,18 @@ const THEME_STORAGE_KEY = '3w_theme_v1';
 
 function normalizeUser(user) {
   if (!user || typeof user !== 'object' || !user.username) return null;
-  return { ...user, id: user.id || user._id || '' };
+  return {
+    ...user,
+    id: user.id || user._id || '',
+    displayName: user.displayName || '',
+    bio: user.bio || '',
+    location: user.location || '',
+    website: user.website || '',
+    avatar: user.avatar || '',
+    coverImage: user.coverImage || '',
+    followersCount: typeof user.followersCount === 'number' ? user.followersCount : 0,
+    followingCount: typeof user.followingCount === 'number' ? user.followingCount : 0,
+  };
 }
 
 function loadStoredUser() {
@@ -71,7 +86,6 @@ function loadInitialTheme() {
   return 'light';
 }
 
-/** Accept { posts, page, hasMore, total, authorStats } and, defensively, a bare array. */
 function normalizeFeed(data, requestedPage) {
   if (Array.isArray(data)) {
     return {
@@ -108,10 +122,12 @@ function mergePosts(first, second) {
 }
 
 async function fetchFeedPage(page, sort, { author, tag, q } = {}) {
+  const normalizedSort =
+    sort === 'latest' ? 'latest' : sort === 'following' ? 'following' : 'foryou';
   const params = new URLSearchParams({
     page: String(page),
     limit: String(PAGE_LIMIT),
-    sort: sort === 'latest' ? 'latest' : 'foryou',
+    sort: normalizedSort,
   });
   if (author) params.set('author', author);
   if (tag) params.set('tag', tag);
@@ -130,14 +146,44 @@ function removePending(setter, ref, id) {
   setter(new Set(ref.current));
 }
 
+function updateUrlHash(hash) {
+  try {
+    const next = hash ? `#${hash}` : window.location.pathname + window.location.search;
+    window.history.replaceState(null, '', next);
+  } catch {
+    // Ignore history errors
+  }
+}
+
 export default function App() {
   const [user, setUser] = useState(loadStoredUser);
   const [theme, setTheme] = useState(loadInitialTheme);
   const [posts, setPosts] = useState([]);
   const [savedMap, setSavedMap] = useState(loadSavedPosts);
   const [sort, setSort] = useState('foryou');
-  const [authorFilter, setAuthorFilter] = useState(null);
+
+  // Author profile state
+  const [authorFilter, setAuthorFilter] = useState(() => {
+    const m = window.location.hash.match(/^#user-([A-Za-z0-9_.]{2,30})$/);
+    return m ? m[1] : null;
+  });
   const [authorStats, setAuthorStats] = useState(null);
+  const [profile, setProfile] = useState(null);
+  const [profileLoading, setProfileLoading] = useState(false);
+  const [profileError, setProfileError] = useState('');
+  const [profileTab, setProfileTab] = useState('posts');
+  const [mediaPosts, setMediaPosts] = useState([]);
+  const [mediaLoading, setMediaLoading] = useState(false);
+  const [likedPosts, setLikedPosts] = useState([]);
+  const [likesLoading, setLikesLoading] = useState(false);
+  const [likesUnavailable, setLikesUnavailable] = useState(false);
+  const [userReplies, setUserReplies] = useState([]);
+  const [repliesLoading, setRepliesLoading] = useState(false);
+  const [editProfileOpen, setEditProfileOpen] = useState(false);
+  const [followListModal, setFollowListModal] = useState(null); // { tab: 'followers' | 'following' }
+  const [followPendingSet, setFollowPendingSet] = useState(() => new Set());
+  const [suggestedFollowed, setSuggestedFollowed] = useState(() => new Set());
+
   const [tagFilter, setTagFilter] = useState(null);
   const [searchInput, setSearchInput] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
@@ -171,6 +217,7 @@ export default function App() {
 
   const stateRef = useRef({});
   const feedSeqRef = useRef(0);
+  const profileSeqRef = useRef(0);
   const loadingMoreRef = useRef(false);
   const pollingRef = useRef(false);
   const refreshingRef = useRef(false);
@@ -263,6 +310,7 @@ export default function App() {
         }
         setAuthorFilter(null);
         setAuthorStats(null);
+        updateUrlHash('');
         window.scrollTo({ top: 0, behavior: 'smooth' });
         setTimeout(() => composerTextareaRef.current?.focus(), 140);
       }
@@ -278,9 +326,9 @@ export default function App() {
     };
   }, []);
 
-  const showToast = useCallback((message) => {
+  const showToast = useCallback((message, tone = 'default') => {
     const id = ++toastIdRef.current;
-    setToasts((prev) => [...prev.slice(-2), { id, message }]);
+    setToasts((prev) => [...prev.slice(-2), { id, message, tone }]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((toast) => toast.id !== id));
     }, 3200);
@@ -289,7 +337,7 @@ export default function App() {
   const toastError = useCallback(
     (err) => {
       if (err?.status !== 401) {
-        showToast(err?.message || 'Something went wrong. Please try again.');
+        showToast(err?.message || 'Something went wrong. Please try again.', 'error');
       }
     },
     [showToast],
@@ -299,6 +347,7 @@ export default function App() {
     localStorage.removeItem('token');
     localStorage.removeItem('user');
     setUser(null);
+    setSuggestedFollowed(new Set());
     if (clearForm) {
       setAuthForm(EMPTY_AUTH_FORM);
       setAuthError('');
@@ -352,6 +401,107 @@ export default function App() {
     return () => window.removeEventListener('auth-expired', onAuthExpired);
   }, [clearSession, showToast]);
 
+  // Fetch full profile metadata when viewing an author profile.
+  const loadProfile = useCallback(async (username) => {
+    if (!username) {
+      setProfile(null);
+      setProfileError('');
+      setProfileLoading(false);
+      return;
+    }
+    const seq = ++profileSeqRef.current;
+    setProfileLoading(true);
+    setProfileError('');
+    try {
+      const data = await api(`/users/${encodeURIComponent(username)}`, {
+        suppressAuthExpired: true,
+      });
+      if (seq === profileSeqRef.current && data?.username) {
+        setProfile(data);
+      }
+    } catch (err) {
+      if (seq === profileSeqRef.current) {
+        setProfileError(err?.message || 'Could not load profile details.');
+      }
+    } finally {
+      if (seq === profileSeqRef.current) {
+        setProfileLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!authorFilter) {
+      setProfile(null);
+      setProfileError('');
+      setMediaPosts([]);
+      setLikedPosts([]);
+      setLikesUnavailable(false);
+      setUserReplies([]);
+      setProfileTab('posts');
+      return;
+    }
+    setProfileTab('posts');
+    setMediaPosts([]);
+    setLikedPosts([]);
+    setLikesUnavailable(false);
+    setUserReplies([]);
+    loadProfile(authorFilter);
+  }, [authorFilter, user?.id, loadProfile]);
+
+  // Lazy-load secondary profile tabs (Replies, Media, Likes).
+  useEffect(() => {
+    if (!authorFilter) return;
+    let cancelled = false;
+    const enc = encodeURIComponent(authorFilter);
+
+    if (profileTab === 'media') {
+      setMediaLoading(true);
+      api(`/posts?author=${enc}&media=true&limit=30&sort=latest`, { suppressAuthExpired: true })
+        .then((d) => {
+          if (!cancelled) setMediaPosts(Array.isArray(d?.posts) ? d.posts : []);
+        })
+        .catch((err) => {
+          if (!cancelled) toastError(err);
+        })
+        .finally(() => {
+          if (!cancelled) setMediaLoading(false);
+        });
+    } else if (profileTab === 'replies') {
+      setRepliesLoading(true);
+      api(`/users/${enc}/replies?limit=30`, { suppressAuthExpired: true })
+        .then((d) => {
+          if (!cancelled) setUserReplies(Array.isArray(d?.replies) ? d.replies : []);
+        })
+        .catch((err) => {
+          if (!cancelled) toastError(err);
+        })
+        .finally(() => {
+          if (!cancelled) setRepliesLoading(false);
+        });
+    } else if (profileTab === 'likes') {
+      setLikesLoading(true);
+      setLikesUnavailable(false);
+      api(`/users/${enc}/likes?limit=20`, { suppressAuthExpired: true })
+        .then((d) => {
+          if (!cancelled) {
+            setLikedPosts(Array.isArray(d?.posts) ? d.posts : []);
+            setLikesUnavailable(Boolean(d?.unavailable));
+          }
+        })
+        .catch((err) => {
+          if (!cancelled) toastError(err);
+        })
+        .finally(() => {
+          if (!cancelled) setLikesLoading(false);
+        });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authorFilter, profileTab, toastError]);
+
   const loadFirstPage = useCallback(
     async (mode = 'initial') => {
       const currentSort = stateRef.current.sort;
@@ -380,7 +530,7 @@ export default function App() {
       }
       setFeedError('');
       try {
-        const data = await fetchFeedPage(1, sortVal, {
+        const data = await fetchFeedPage(1, authorVal ? 'latest' : sortVal, {
           author: authorVal,
           tag: tagVal,
           q: qVal,
@@ -447,7 +597,7 @@ export default function App() {
     setLoadingMore(true);
     const seq = feedSeqRef.current;
     try {
-      const data = await fetchFeedPage(currentPage + 1, sortVal, {
+      const data = await fetchFeedPage(currentPage + 1, authorVal ? 'latest' : sortVal, {
         author: authorVal,
         tag: tagVal,
         q: qVal,
@@ -467,7 +617,15 @@ export default function App() {
 
   useEffect(() => {
     const sentinel = sentinelRef.current;
-    if (!sentinel || !hasMore || sort === 'saved' || sort === 'discover') return undefined;
+    if (
+      !sentinel ||
+      !hasMore ||
+      sort === 'saved' ||
+      sort === 'discover' ||
+      (authorFilter && profileTab !== 'posts')
+    ) {
+      return undefined;
+    }
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) loadMore();
@@ -476,7 +634,7 @@ export default function App() {
     );
     observer.observe(sentinel);
     return () => observer.disconnect();
-  }, [hasMore, loadingInitial, posts.length, sort, loadMore]);
+  }, [hasMore, loadingInitial, posts.length, sort, authorFilter, profileTab, loadMore]);
 
   // Poll for newer posts every 30s while visible.
   useEffect(() => {
@@ -490,7 +648,7 @@ export default function App() {
         posts: current,
         loadingInitial: initial,
       } = stateRef.current;
-      if (initial || sortVal === 'saved' || sortVal === 'discover' || qVal) return;
+      if (initial || sortVal === 'saved' || sortVal === 'discover' || qVal || authorVal) return;
       pollingRef.current = true;
       const seq = feedSeqRef.current;
       try {
@@ -605,9 +763,16 @@ export default function App() {
   };
 
   const handleSortChange = (next) => {
-    if (next === 'foryou' || next === 'latest') {
+    if (next === 'foryou' || next === 'latest' || next === 'following') {
       setAuthorFilter(null);
       setAuthorStats(null);
+      setTagFilter(null);
+      updateUrlHash('');
+    }
+    if (next === 'saved' || next === 'discover') {
+      setAuthorFilter(null);
+      setAuthorStats(null);
+      updateUrlHash('');
     }
     if (next === sort && !authorFilter) {
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -619,26 +784,62 @@ export default function App() {
 
   const handleAuthorClick = useCallback((username) => {
     setSort((prev) => (prev === 'saved' || prev === 'discover' ? 'foryou' : prev));
+    setTagFilter(null);
     setAuthorFilter(username || null);
     setMobileSearchOpen(false);
+    updateUrlHash(username ? `user-${username}` : '');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
   const handleTagClick = useCallback((tag) => {
     setSort((prev) => (prev === 'saved' || prev === 'discover' ? 'foryou' : prev));
+    setAuthorFilter(null);
+    setAuthorStats(null);
     setTagFilter(tag || null);
     setMobileSearchOpen(false);
+    updateUrlHash('');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
+
+  const handleJumpToPost = useCallback(
+    async (postId) => {
+      if (!postId) return;
+      setAuthorFilter(null);
+      setAuthorStats(null);
+      setTagFilter(null);
+      setSort('foryou');
+      updateUrlHash(`post-${postId}`);
+      setTimeout(async () => {
+        const existing = document.getElementById(`post-${postId}`);
+        if (existing) {
+          existing.scrollIntoView({ block: 'center', behavior: 'smooth' });
+          return;
+        }
+        try {
+          const single = await api(`/posts/${postId}`, { suppressAuthExpired: true });
+          if (single?._id) {
+            setPosts((prev) => mergePosts([single], prev));
+            setTimeout(() => {
+              document.getElementById(`post-${postId}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+            }, 100);
+          }
+        } catch {
+          showToast('That post could not be found.');
+        }
+      }, 120);
+    },
+    [showToast],
+  );
 
   const handleNewPostClick = () => {
     if (!user) {
       requireAuth();
       return;
     }
-    if (sort === 'saved' || sort === 'discover') setSort('foryou');
+    if (sort === 'saved' || sort === 'discover' || sort === 'following') setSort('foryou');
     setAuthorFilter(null);
     setAuthorStats(null);
+    updateUrlHash('');
     window.scrollTo({ top: 0, behavior: 'smooth' });
     setTimeout(() => composerTextareaRef.current?.focus(), 140);
   };
@@ -646,6 +847,7 @@ export default function App() {
   const handleLogoClick = () => {
     const isHome =
       sort === 'foryou' && !authorFilter && !tagFilter && !searchInput.trim();
+    updateUrlHash('');
     if (isHome) {
       loadFirstPage('refresh');
       loadTrending();
@@ -671,6 +873,8 @@ export default function App() {
     if (!updated?._id) return;
     const id = String(updated._id);
     setPosts((prev) => prev.map((p) => (String(p._id) === id ? updated : p)));
+    setLikedPosts((prev) => prev.map((p) => (String(p._id) === id ? updated : p)));
+    setMediaPosts((prev) => prev.map((p) => (String(p._id) === id ? updated : p)));
     setSavedMap((prev) => (prev[id] ? { ...prev, [id]: updated } : prev));
   }, []);
 
@@ -691,6 +895,182 @@ export default function App() {
     [showToast],
   );
 
+  const handleShareProfile = useCallback(
+    async (username) => {
+      const url = `${window.location.origin}/#user-${username}`;
+      if (navigator.share) {
+        try {
+          await navigator.share({
+            title: `@${username} on 3W Social`,
+            url,
+          });
+          return;
+        } catch (err) {
+          if (err?.name === 'AbortError') return;
+        }
+      }
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(url);
+        } else {
+          const ta = document.createElement('textarea');
+          ta.value = url;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          document.body.removeChild(ta);
+        }
+        showToast(`Copied @${username} link`);
+      } catch {
+        showToast('Could not copy profile link.');
+      }
+    },
+    [showToast],
+  );
+
+  const handleToggleFollow = useCallback(
+    async (targetUsername) => {
+      if (!user) {
+        requireAuth();
+        return;
+      }
+      const key = String(targetUsername || '').toLowerCase();
+      if (!key || followPendingSet.has(key)) return;
+
+      setFollowPendingSet((prev) => new Set(prev).add(key));
+      try {
+        const res = await api(`/users/${encodeURIComponent(targetUsername)}/follow`, {
+          method: 'POST',
+        });
+        const nowFollowing = Boolean(res?.following);
+
+        setProfile((prev) =>
+          prev && prev.username.toLowerCase() === key
+            ? {
+                ...prev,
+                isFollowing: nowFollowing,
+                followersCount:
+                  typeof res?.followersCount === 'number'
+                    ? res.followersCount
+                    : Math.max(0, prev.followersCount + (nowFollowing ? 1 : -1)),
+              }
+            : prev,
+        );
+
+        setSuggestedFollowed((prev) => {
+          const next = new Set(prev);
+          if (nowFollowing) next.add(key);
+          else next.delete(key);
+          return next;
+        });
+
+        if (typeof res?.myFollowingCount === 'number') {
+          setUser((prev) => {
+            if (!prev) return prev;
+            const updated = { ...prev, followingCount: res.myFollowingCount };
+            try {
+              localStorage.setItem('user', JSON.stringify(updated));
+            } catch {
+              // ignore
+            }
+            return updated;
+          });
+          setProfile((prev) =>
+            prev && prev.isSelf ? { ...prev, followingCount: res.myFollowingCount } : prev,
+          );
+        }
+
+        loadTrending();
+        if (stateRef.current.sort === 'following' && !stateRef.current.authorFilter) {
+          loadFirstPage('refresh');
+        }
+        showToast(nowFollowing ? `Following @${targetUsername}` : `Unfollowed @${targetUsername}`);
+      } catch (err) {
+        toastError(err);
+      } finally {
+        setFollowPendingSet((prev) => {
+          const next = new Set(prev);
+          next.delete(key);
+          return next;
+        });
+      }
+    },
+    [user, followPendingSet, requireAuth, loadTrending, loadFirstPage, showToast, toastError],
+  );
+
+  const handleFollowChangeFromModal = useCallback(
+    (targetUsername, res) => {
+      const key = String(targetUsername || '').toLowerCase();
+      const nowFollowing = Boolean(res?.following);
+      setProfile((prev) => {
+        if (!prev) return prev;
+        if (prev.username.toLowerCase() === key) {
+          return {
+            ...prev,
+            isFollowing: nowFollowing,
+            followersCount:
+              typeof res?.followersCount === 'number' ? res.followersCount : prev.followersCount,
+          };
+        }
+        if (prev.isSelf && typeof res?.myFollowingCount === 'number') {
+          return { ...prev, followingCount: res.myFollowingCount };
+        }
+        return prev;
+      });
+      if (typeof res?.myFollowingCount === 'number') {
+        setUser((prev) => (prev ? { ...prev, followingCount: res.myFollowingCount } : prev));
+      }
+      loadTrending();
+    },
+    [loadTrending],
+  );
+
+  const handleSaveProfile = async (payload) => {
+    const data = await api('/users/me', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+    const freshUser = normalizeUser(data?.user);
+    if (!freshUser) throw new Error('Unexpected response from the server.');
+    localStorage.setItem('user', JSON.stringify(freshUser));
+    setUser(freshUser);
+
+    setProfile((prev) =>
+      prev && prev.username.toLowerCase() === freshUser.username.toLowerCase()
+        ? {
+            ...prev,
+            displayName: freshUser.displayName,
+            bio: freshUser.bio,
+            location: freshUser.location,
+            website: freshUser.website,
+            avatar: freshUser.avatar,
+            coverImage: freshUser.coverImage,
+          }
+        : prev,
+    );
+
+    const lower = freshUser.username.toLowerCase();
+    const patchPostMeta = (p) => {
+      const isAuthor = String(p.username || '').toLowerCase() === lower;
+      const comments = Array.isArray(p.comments)
+        ? p.comments.map((c) =>
+            String(c.username || '').toLowerCase() === lower
+              ? { ...c, authorAvatar: freshUser.avatar, authorDisplayName: freshUser.displayName }
+              : c,
+          )
+        : p.comments;
+      return isAuthor
+        ? { ...p, authorAvatar: freshUser.avatar, authorDisplayName: freshUser.displayName, comments }
+        : { ...p, comments };
+    };
+    setPosts((prev) => prev.map(patchPostMeta));
+    setLikedPosts((prev) => prev.map(patchPostMeta));
+    loadTrending();
+    showToast('Profile updated');
+  };
+
   const handleCreatePost = async ({ text, image }) => {
     const payload = {};
     if (text) payload.text = text;
@@ -702,6 +1082,7 @@ export default function App() {
         if (
           sort !== 'saved' &&
           sort !== 'discover' &&
+          sort !== 'following' &&
           (!authorFilter || post.username === authorFilter) &&
           !tagFilter &&
           !debouncedQuery
@@ -713,6 +1094,9 @@ export default function App() {
         loadFirstPage('refresh');
       }
       loadTrending();
+      if (authorFilter && user && authorFilter.toLowerCase() === user.username.toLowerCase()) {
+        loadProfile(authorFilter);
+      }
       showToast('Post published');
     } catch (err) {
       toastError(err);
@@ -816,6 +1200,8 @@ export default function App() {
     try {
       await api(`/posts/${id}`, { method: 'DELETE' });
       setPosts((prev) => prev.filter((p) => String(p._id) !== id));
+      setMediaPosts((prev) => prev.filter((p) => String(p._id) !== id));
+      setLikedPosts((prev) => prev.filter((p) => String(p._id) !== id));
       setFeedTotal((n) => Math.max(0, n - 1));
       setSavedMap((prev) => {
         if (!prev[id]) return prev;
@@ -824,6 +1210,7 @@ export default function App() {
         return next;
       });
       loadTrending();
+      if (authorFilter) loadProfile(authorFilter);
       showToast('Post deleted');
     } catch (err) {
       toastError(err);
@@ -873,12 +1260,20 @@ export default function App() {
     return idx >= 0 ? idx + 1 : null;
   }, [authorFilter, trending]);
 
-  // Header title & subtitle derived strictly from current view.
+  const isProfileView = Boolean(authorFilter) && sort !== 'saved' && sort !== 'discover';
   const isFilteredView =
-    sort !== 'saved' && sort !== 'discover' && Boolean(authorFilter || tagFilter || debouncedQuery);
+    isProfileView || (sort !== 'saved' && sort !== 'discover' && Boolean(tagFilter || debouncedQuery));
+
   let streamTitle = 'For You';
   let streamSub = '';
-  if (sort === 'latest') {
+  if (isProfileView) {
+    streamTitle = profile?.displayName || `@${authorFilter}`;
+    const pCount = profile?.stats?.postCount ?? authorStats?.postCount;
+    streamSub = typeof pCount === 'number' ? `${pCount} ${pCount === 1 ? 'post' : 'posts'}` : '';
+  } else if (sort === 'following') {
+    streamTitle = 'Following';
+    streamSub = user && feedTotal > 0 ? `${feedTotal} posts` : '';
+  } else if (sort === 'latest') {
     streamTitle = 'Latest';
     streamSub = feedTotal > 0 ? `${feedTotal} posts` : '';
   } else if (sort === 'saved') {
@@ -886,9 +1281,6 @@ export default function App() {
     streamSub = savedCount > 0 ? `${savedCount} bookmarked` : '';
   } else if (sort === 'discover') {
     streamTitle = 'Discover';
-  } else if (authorFilter) {
-    streamTitle = `@${authorFilter}`;
-    streamSub = authorStats ? `${authorStats.postCount} posts` : '';
   } else if (tagFilter) {
     streamTitle = `#${tagFilter}`;
     streamSub = !loadingInitial ? `${feedTotal} matching` : '';
@@ -904,7 +1296,16 @@ export default function App() {
   const handleSearchInput = (val) => {
     setSearchInput(val);
     if (sort === 'saved' || sort === 'discover') setSort('foryou');
+    if (authorFilter) {
+      setAuthorFilter(null);
+      setAuthorStats(null);
+      updateUrlHash('');
+    }
   };
+
+  const suggestedVoices = (trending?.authors || []).filter(
+    (a) => !user || a.username.toLowerCase() !== user.username.toLowerCase(),
+  );
 
   return (
     <div className="app">
@@ -1017,6 +1418,7 @@ export default function App() {
                   onClick={() => {
                     loadFirstPage('refresh');
                     loadTrending();
+                    if (isProfileView) loadProfile(authorFilter);
                   }}
                   aria-label="Refresh feed"
                   title="Refresh feed"
@@ -1053,19 +1455,22 @@ export default function App() {
             </div>
           )}
 
-          {pendingNewPosts.length > 0 && sort !== 'saved' && sort !== 'discover' && (
-            <button
-              type="button"
-              className="new-posts-pill"
-              onClick={handleNewPostsClick}
-            >
-              <ArrowUpIcon className="icon icon-xs" />
-              <span>
-                {pendingNewPosts.length} new{' '}
-                {pendingNewPosts.length === 1 ? 'post' : 'posts'}
-              </span>
-            </button>
-          )}
+          {pendingNewPosts.length > 0 &&
+            sort !== 'saved' &&
+            sort !== 'discover' &&
+            !isProfileView && (
+              <button
+                type="button"
+                className="new-posts-pill"
+                onClick={handleNewPostsClick}
+              >
+                <ArrowUpIcon className="icon icon-xs" />
+                <span>
+                  {pendingNewPosts.length} new{' '}
+                  {pendingNewPosts.length === 1 ? 'post' : 'posts'}
+                </span>
+              </button>
+            )}
 
           {sort === 'discover' ? (
             <section className="mobile-discover-view">
@@ -1082,9 +1487,54 @@ export default function App() {
                 showSearchShortcut={false}
               />
             </section>
+          ) : isProfileView ? (
+            <ProfileView
+              profile={profile}
+              profileLoading={profileLoading}
+              profileError={profileError}
+              activeTab={profileTab}
+              onTabChange={setProfileTab}
+              onRetryProfile={() => loadProfile(authorFilter)}
+              onToggleFollow={handleToggleFollow}
+              followPending={followPendingSet.has(authorFilter.toLowerCase())}
+              onEditProfile={() => setEditProfileOpen(true)}
+              onOpenFollowList={(tab) => setFollowListModal({ tab })}
+              onShareProfile={handleShareProfile}
+              user={user}
+              posts={posts}
+              postsLoading={loadingInitial}
+              mediaPosts={mediaPosts}
+              mediaLoading={mediaLoading}
+              likedPosts={likedPosts}
+              likesLoading={likesLoading}
+              likesUnavailable={likesUnavailable}
+              replies={userReplies}
+              repliesLoading={repliesLoading}
+              savedMap={savedMap}
+              pendingLikes={pendingLikes}
+              pendingComments={pendingComments}
+              pendingDeletes={pendingDeletes}
+              pendingEdits={pendingEdits}
+              pendingCommentDeletes={pendingCommentDeletes}
+              onLike={handleLike}
+              onEdit={handleEditPost}
+              onDelete={handleDeletePost}
+              onToggleSave={handleToggleSave}
+              onComment={handleComment}
+              onDeleteComment={handleDeleteComment}
+              onAuthorClick={handleAuthorClick}
+              onTagClick={handleTagClick}
+              onImageClick={setLightboxPost}
+              onRequireAuth={requireAuth}
+              onJumpToPost={handleJumpToPost}
+              showToast={showToast}
+              fallbackAuthor={authorFilter}
+              fallbackStats={authorStats}
+              fallbackRank={authorRank}
+            />
           ) : (
             <>
-              {sort !== 'saved' && !authorFilter && !tagFilter && !debouncedQuery && (
+              {sort !== 'saved' && sort !== 'following' && !tagFilter && !debouncedQuery && (
                 <Composer
                   user={user}
                   onCreate={handleCreatePost}
@@ -1093,35 +1543,6 @@ export default function App() {
                   showToast={showToast}
                   textareaRef={composerTextareaRef}
                 />
-              )}
-
-              {authorFilter && sort !== 'saved' && (
-                <section className="profile-header" aria-label={`Profile @${authorFilter}`}>
-                  <Avatar username={authorFilter} size="avatar-lg" />
-                  <div className="profile-header-info">
-                    <div className="profile-name-row">
-                      <span className="profile-handle">@{authorFilter}</span>
-                      {authorRank && authorRank <= 3 && (
-                        <span className="rank-chip">#{authorRank} voice</span>
-                      )}
-                    </div>
-                    <p className="profile-stats-line">
-                      {authorStats
-                        ? `${authorStats.postCount} ${authorStats.postCount === 1 ? 'post' : 'posts'} · ${authorStats.totalLikes} ${authorStats.totalLikes === 1 ? 'like' : 'likes'} · ${authorStats.totalComments} ${authorStats.totalComments === 1 ? 'reply' : 'replies'}`
-                        : 'Loading profile stats…'}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn btn-quiet btn-xs"
-                    onClick={() => {
-                      setAuthorFilter(null);
-                      setAuthorStats(null);
-                    }}
-                  >
-                    Clear
-                  </button>
-                </section>
               )}
 
               {showWakingHint && loadingInitial && sort !== 'saved' && (
@@ -1153,33 +1574,108 @@ export default function App() {
               ) : (
                 <>
                   {displayedPosts.length === 0 && !feedError ? (
-                    <div className="empty-state">
-                      {sort === 'saved' && (
+                    sort === 'following' ? (
+                      <div className="following-empty">
                         <span className="empty-icon" aria-hidden="true">
-                          <BookmarkIcon />
+                          <UsersIcon />
                         </span>
-                      )}
-                      <p>
-                        {sort === 'saved'
-                          ? 'No saved posts yet. Tap the bookmark icon on any post to keep it here.'
-                          : debouncedQuery
-                            ? `No posts matching "${debouncedQuery}".`
-                            : tagFilter
-                              ? `No posts tagged #${tagFilter} yet.`
-                              : authorFilter
-                                ? `No posts by @${authorFilter} yet.`
+                        <h2 className="following-empty-title">
+                          {user ? 'Your Following feed is quiet' : 'Follow people to build your feed'}
+                        </h2>
+                        <p className="following-empty-copy">
+                          {user
+                            ? 'Follow voices from the community and their latest posts will appear right here.'
+                            : 'Log in and follow active voices to see their updates in one timeline.'}
+                        </p>
+                        {!user && (
+                          <button
+                            type="button"
+                            className="btn btn-accent btn-sm"
+                            onClick={() => openAuth('login')}
+                          >
+                            Log in
+                          </button>
+                        )}
+                        {suggestedVoices.length > 0 && (
+                          <div className="suggested-voices">
+                            <h3>Suggested voices</h3>
+                            <ul className="suggested-voice-list">
+                              {suggestedVoices.map((v) => {
+                                const lower = v.username.toLowerCase();
+                                const isF = suggestedFollowed.has(lower);
+                                const pend = followPendingSet.has(lower);
+                                return (
+                                  <li key={v.username} className="follow-user-row">
+                                    <button
+                                      type="button"
+                                      className="follow-user-main"
+                                      onClick={() => handleAuthorClick(v.username)}
+                                    >
+                                      <Avatar username={v.username} src={v.avatar} />
+                                      <span className="follow-user-meta">
+                                        <span className="follow-user-name">
+                                          {v.displayName || `@${v.username}`}
+                                        </span>
+                                        <span className="follow-user-handle">
+                                          @{v.username} · {v.postCount}{' '}
+                                          {v.postCount === 1 ? 'post' : 'posts'} ·{' '}
+                                          {v.totalLikes} {v.totalLikes === 1 ? 'like' : 'likes'}
+                                        </span>
+                                      </span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className={
+                                        isF
+                                          ? 'btn btn-quiet btn-xs follow-btn following'
+                                          : 'btn btn-accent btn-xs follow-btn'
+                                      }
+                                      disabled={pend}
+                                      onClick={() => handleToggleFollow(v.username)}
+                                    >
+                                      {isF ? (
+                                        <>
+                                          <span className="follow-label-default">Following</span>
+                                          <span className="follow-label-hover">Unfollow</span>
+                                        </>
+                                      ) : (
+                                        <span>Follow</span>
+                                      )}
+                                    </button>
+                                  </li>
+                                );
+                              })}
+                            </ul>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="empty-state">
+                        {sort === 'saved' && (
+                          <span className="empty-icon" aria-hidden="true">
+                            <BookmarkIcon />
+                          </span>
+                        )}
+                        <p>
+                          {sort === 'saved'
+                            ? 'No saved posts yet. Tap the bookmark icon on any post to keep it here.'
+                            : debouncedQuery
+                              ? `No posts matching "${debouncedQuery}".`
+                              : tagFilter
+                                ? `No posts tagged #${tagFilter} yet.`
                                 : 'No posts yet. Be the first to share something.'}
-                      </p>
-                      {(hasActiveFilters || sort === 'saved') && (
-                        <button
-                          type="button"
-                          className="btn btn-quiet btn-sm"
-                          onClick={handleLogoClick}
-                        >
-                          Back to feed
-                        </button>
-                      )}
-                    </div>
+                        </p>
+                        {(hasActiveFilters || sort === 'saved') && (
+                          <button
+                            type="button"
+                            className="btn btn-quiet btn-sm"
+                            onClick={handleLogoClick}
+                          >
+                            Back to feed
+                          </button>
+                        )}
+                      </div>
+                    )
                   ) : (
                     <div className="post-list">
                       {displayedPosts.map((post) => (
@@ -1262,6 +1758,30 @@ export default function App() {
 
       {lightboxPost && (
         <ImageLightbox post={lightboxPost} onClose={() => setLightboxPost(null)} />
+      )}
+
+      {editProfileOpen && user && (
+        <EditProfileModal
+          user={user}
+          onSave={handleSaveProfile}
+          onClose={() => setEditProfileOpen(false)}
+          showToast={showToast}
+        />
+      )}
+
+      {followListModal && authorFilter && (
+        <FollowListModal
+          username={authorFilter}
+          initialTab={followListModal.tab}
+          followersCount={profile?.followersCount ?? 0}
+          followingCount={profile?.followingCount ?? 0}
+          user={user}
+          onClose={() => setFollowListModal(null)}
+          onSelectUser={handleAuthorClick}
+          onFollowChange={handleFollowChangeFromModal}
+          onRequireAuth={requireAuth}
+          showToast={showToast}
+        />
       )}
 
       {authOpen && (

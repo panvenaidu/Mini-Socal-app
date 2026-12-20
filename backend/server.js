@@ -104,6 +104,7 @@ app.get('/api/health', (req, res) => {
 });
 
 app.use('/api/auth', authRateLimit, require('./routes/auth'));
+app.use('/api/users', writeRateLimit, require('./routes/users'));
 app.use('/api/posts', writeRateLimit, require('./routes/posts'));
 
 app.use((req, res) => {

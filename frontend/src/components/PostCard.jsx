@@ -212,9 +212,9 @@ export default function PostCard({
           type="button"
           className="post-avatar-btn"
           onClick={() => onAuthorClick(post.username)}
-          aria-label={`Show posts by @${post.username}`}
+          aria-label={`View profile @${post.username}`}
         >
-          <Avatar username={post.username} />
+          <Avatar username={post.username} src={post.authorAvatar} />
         </button>
         {hasThreadLine && <span className="post-thread-line" aria-hidden="true" />}
       </div>
@@ -227,8 +227,11 @@ export default function PostCard({
               className="post-handle"
               onClick={() => onAuthorClick(post.username)}
             >
-              @{post.username}
+              {post.authorDisplayName || `@${post.username}`}
             </button>
+            {post.authorDisplayName && (
+              <span className="post-handle-inline">@{post.username}</span>
+            )}
             <span className="meta-dot" aria-hidden="true">
               ·
             </span>
@@ -521,7 +524,18 @@ export default function PostCard({
               const deleting = commentDeletePending.has(String(comment._id));
               return (
                 <div className="reply" key={comment._id}>
-                  <Avatar username={comment.username} size="avatar-xs" />
+                  <button
+                    type="button"
+                    className="reply-avatar-btn"
+                    onClick={() => onAuthorClick(comment.username)}
+                    aria-label={`View profile @${comment.username}`}
+                  >
+                    <Avatar
+                      username={comment.username}
+                      src={comment.authorAvatar}
+                      size="avatar-xs"
+                    />
+                  </button>
                   <div className="reply-main">
                     <div className="reply-line">
                       <button
@@ -529,7 +543,7 @@ export default function PostCard({
                         className="reply-handle"
                         onClick={() => onAuthorClick(comment.username)}
                       >
-                        @{comment.username}
+                        {comment.authorDisplayName || `@${comment.username}`}
                       </button>
                       <span className="reply-time" title={fullDate(comment.createdAt)}>
                         {timeAgo(comment.createdAt)}
@@ -558,7 +572,7 @@ export default function PostCard({
 
         {showReplyForm && (
           <form className="reply-form" onSubmit={submitComment}>
-            <Avatar username={user.username} size="avatar-xs" />
+            <Avatar username={user.username} src={user.avatar} size="avatar-xs" />
             <input
               ref={commentInputRef}
               type="text"

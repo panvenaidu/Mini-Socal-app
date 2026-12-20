@@ -3,7 +3,10 @@ const mongoose = require('mongoose');
 
 const Post = require('../models/Post');
 const User = require('../models/User');
+const Follow = require('../models/Follow');
 const auth = require('../middleware/auth');
+const optionalAuth = require('../middleware/optionalAuth');
+const { escapeRegExp, isSafeImage } = require('../utils/validators');
 
 const router = express.Router();
 
@@ -14,8 +17,6 @@ const MAX_TAG_LENGTH = 40;
 // ~2.8MB of characters; a 2MB image is ~2.67M chars once base64-encoded.
 const MAX_IMAGE_LENGTH = Math.floor(2.8 * 1024 * 1024);
 
-const DATA_IMAGE_REGEX =
-  /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i;
 const HASHTAG_REGEX = /#([A-Za-z0-9_]{1,40})/g;
 
 // Short-lived cache for trending/community stats (keeps Atlas M0 fast).
@@ -24,10 +25,6 @@ let trendingCache = { data: null, expiresAt: 0 };
 
 function invalidateTrendingCache() {
   trendingCache = { data: null, expiresAt: 0 };
-}
-
-function escapeRegExp(value) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 function isValidId(id) {
@@ -44,16 +41,22 @@ function toPlainPost(post) {
 }
 
 /**
- * Attach `likedBy: string[]` (usernames of active users who liked each post)
- * without altering the `likes` ObjectId array, so legacy/deleted user likes
- * still preserve exact counts.
+ * Attach `likedBy: string[]`, `authorAvatar`, `authorDisplayName`, and comment
+ * author metadata without altering `likes` ObjectIds (preserves legacy counts).
  */
 async function attachLikedBy(posts) {
   const list = Array.isArray(posts) ? posts.map(toPlainPost) : [];
   if (list.length === 0) return list;
 
   const uniqueIds = new Set();
+  const lowerHandles = new Set();
   for (const post of list) {
+    if (post.username) lowerHandles.add(String(post.username).toLowerCase());
+    if (Array.isArray(post.comments)) {
+      for (const c of post.comments) {
+        if (c.username) lowerHandles.add(String(c.username).toLowerCase());
+      }
+    }
     if (Array.isArray(post.likes)) {
       for (const id of post.likes) {
         if (id && mongoose.isValidObjectId(id)) {
@@ -63,14 +66,21 @@ async function attachLikedBy(posts) {
     }
   }
 
-  if (uniqueIds.size === 0) {
-    return list.map((p) => ({ ...p, likedBy: [] }));
-  }
+  const [users, metaUsers] = await Promise.all([
+    uniqueIds.size
+      ? User.find({ _id: { $in: [...uniqueIds] } }).select('username').lean()
+      : [],
+    lowerHandles.size
+      ? User.find({ usernameLower: { $in: [...lowerHandles] } })
+          .select('username usernameLower displayName avatar')
+          .lean()
+      : [],
+  ]);
 
-  const users = await User.find({ _id: { $in: [...uniqueIds] } })
-    .select('username')
-    .lean();
   const usernameById = new Map(users.map((u) => [String(u._id), u.username]));
+  const metaByLower = new Map(
+    metaUsers.map((u) => [u.usernameLower || u.username.toLowerCase(), u])
+  );
 
   return list.map((post) => {
     const likedBy = [];
@@ -80,7 +90,24 @@ async function attachLikedBy(posts) {
         if (name) likedBy.push(name);
       }
     }
-    return { ...post, likedBy };
+    const authorMeta = metaByLower.get(String(post.username || '').toLowerCase());
+    const comments = Array.isArray(post.comments)
+      ? post.comments.map((c) => {
+          const cm = metaByLower.get(String(c.username || '').toLowerCase());
+          return {
+            ...c,
+            authorAvatar: cm?.avatar || '',
+            authorDisplayName: cm?.displayName || '',
+          };
+        })
+      : [];
+    return {
+      ...post,
+      likedBy,
+      authorAvatar: authorMeta?.avatar || '',
+      authorDisplayName: authorMeta?.displayName || '',
+      comments,
+    };
   });
 }
 
@@ -160,7 +187,37 @@ router.get('/trending', async (req, res) => {
       totalComments: 0,
     };
 
-    const data = { tags, authors: authorAgg, stats };
+    const authorLowers = authorAgg.map((a) => String(a.username || '').toLowerCase());
+    const [authorMetas, followCounts] = await Promise.all([
+      authorLowers.length
+        ? User.find({ usernameLower: { $in: authorLowers } })
+            .select('username usernameLower displayName avatar')
+            .lean()
+        : [],
+      authorLowers.length
+        ? Follow.aggregate([
+            { $match: { targetUsernameLower: { $in: authorLowers } } },
+            { $group: { _id: '$targetUsernameLower', count: { $sum: 1 } } },
+          ])
+        : [],
+    ]);
+    const metaByLower = new Map(
+      authorMetas.map((u) => [u.usernameLower || u.username.toLowerCase(), u])
+    );
+    const followersByLower = new Map(followCounts.map((f) => [f._id, f.count]));
+
+    const authors = authorAgg.map((a) => {
+      const lower = String(a.username || '').toLowerCase();
+      const meta = metaByLower.get(lower);
+      return {
+        ...a,
+        displayName: meta?.displayName || '',
+        avatar: meta?.avatar || '',
+        followersCount: followersByLower.get(lower) || 0,
+      };
+    });
+
+    const data = { tags, authors, stats };
     trendingCache = { data, expiresAt: now + TRENDING_TTL_MS };
     return res.json(data);
   } catch (err) {
@@ -168,8 +225,8 @@ router.get('/trending', async (req, res) => {
   }
 });
 
-// GET /api/posts?page=1&limit=10&sort=latest|foryou&author=<username>&q=<search>&tag=<hashtag>
-router.get('/', async (req, res) => {
+// GET /api/posts?page=1&limit=10&sort=latest|foryou|following&author=<username>&q=<search>&tag=<hashtag>&media=true
+router.get('/', optionalAuth, async (req, res) => {
   try {
     const parsedPage = parseInt(req.query.page, 10);
     const parsedLimit = parseInt(req.query.limit, 10);
@@ -181,10 +238,36 @@ router.get('/', async (req, res) => {
       ? 10
       : Math.min(50, Math.max(1, parsedLimit));
     const skip = (page - 1) * limit;
-    const sort = req.query.sort === 'foryou' ? 'foryou' : 'latest';
+    const sort =
+      req.query.sort === 'foryou'
+        ? 'foryou'
+        : req.query.sort === 'following'
+          ? 'following'
+          : 'latest';
 
     const andConditions = [];
     let authorQuery = '';
+
+    if (sort === 'following') {
+      if (!req.user) {
+        return res.json({ posts: [], page, hasMore: false, total: 0, followingCount: 0 });
+      }
+      const edges = await Follow.find(
+        { follower: req.user.id },
+        { targetUsernameLower: 1 }
+      ).lean();
+      if (edges.length === 0) {
+        return res.json({ posts: [], page, hasMore: false, total: 0, followingCount: 0 });
+      }
+      const regexList = edges.map(
+        (e) => new RegExp(`^${escapeRegExp(e.targetUsernameLower)}$`, 'i')
+      );
+      andConditions.push({ username: { $in: regexList } });
+    }
+
+    if (req.query.media === 'true') {
+      andConditions.push({ image: { $exists: true, $ne: '' } });
+    }
 
     if (
       typeof req.query.author === 'string' &&
@@ -385,36 +468,13 @@ router.post('/', auth, async (req, res) => {
     }
 
     if (cleanImage) {
-      if (cleanImage.length > MAX_IMAGE_LENGTH) {
-        return res
-          .status(413)
-          .json({ message: 'Image too large (max ~2MB)' });
-      }
-
-      let isAllowedImage = DATA_IMAGE_REGEX.test(cleanImage);
-      if (!isAllowedImage) {
-        try {
-          const url = new URL(cleanImage);
-          const host = url.hostname.toLowerCase();
-          const privateHost =
-            host === 'localhost' ||
-            host.endsWith('.local') ||
-            /^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|0\.)/.test(
-              host
-            ) ||
-            host === '::1' ||
-            host.startsWith('[');
-          isAllowedImage =
-            url.protocol === 'https:' &&
-            !url.username &&
-            !url.password &&
-            !privateHost;
-        } catch {
-          isAllowedImage = false;
+      const check = isSafeImage(cleanImage, MAX_IMAGE_LENGTH);
+      if (!check.ok) {
+        if (check.reason === 'size') {
+          return res
+            .status(413)
+            .json({ message: 'Image too large (max ~2MB)' });
         }
-      }
-
-      if (!isAllowedImage) {
         return res.status(400).json({
           message:
             'Image must be an https URL or a base64 png/jpeg/webp/gif data URI',

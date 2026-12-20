@@ -29,8 +29,8 @@ export default function ImageLightbox({ post, onClose }) {
     >
       <div className="lightbox-topbar" onClick={(e) => e.stopPropagation()}>
         <div className="lightbox-author">
-          <Avatar username={post.username} size="avatar-sm" />
-          <span className="lightbox-handle">@{post.username}</span>
+          <Avatar username={post.username} src={post.authorAvatar} size="avatar-sm" />
+          <span className="lightbox-handle">{post.authorDisplayName || `@${post.username}`}</span>
           <span className="lightbox-dot" aria-hidden="true">
             ·
           </span>

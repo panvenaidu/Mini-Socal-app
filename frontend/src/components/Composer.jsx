@@ -185,7 +185,7 @@ export default function Composer({
       onDrop={onDrop}
     >
       <div className="composer-gutter">
-        <Avatar username={user.username} />
+        <Avatar username={user.username} src={user.avatar} />
       </div>
 
       <div className="composer-body">

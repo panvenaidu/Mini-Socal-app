@@ -288,3 +288,92 @@ export function LogOutIcon({ className }) {
     </Svg>
   );
 }
+
+export function UsersIcon({ active = false, className }) {
+  return (
+    <Svg className={className} strokeWidth={active ? '2.1' : '1.75'}>
+      <circle cx="9.2" cy="8.2" r="3.4" fill={active ? 'currentColor' : 'none'} fillOpacity={active ? '0.14' : '0'} />
+      <path d="M3.2 19c0-3 2.7-5 6-5s6 2 6 5" />
+      <path d="M15.8 5.2a3 3 0 0 1 0 5.8" />
+      <path d="M17.5 14.3c2 .6 3.5 2.2 3.5 4.7" />
+    </Svg>
+  );
+}
+
+export function MapPinIcon({ className }) {
+  return (
+    <Svg className={className}>
+      <path d="M19 10.2c0 5-7 10.8-7 10.8S5 15.2 5 10.2a7 7 0 1 1 14 0Z" />
+      <circle cx="12" cy="10" r="2.4" />
+    </Svg>
+  );
+}
+
+export function CalendarIcon({ className }) {
+  return (
+    <Svg className={className}>
+      <rect x="3.5" y="5" width="17" height="15.5" rx="2.5" />
+      <path d="M8 3v3.5M16 3v3.5M3.5 9.5h17" />
+    </Svg>
+  );
+}
+
+export function CameraIcon({ className }) {
+  return (
+    <Svg className={className}>
+      <path d="M4 8.5A2 2 0 0 1 6 6.5h2l1.4-2h5.2L16 6.5h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z" />
+      <circle cx="12" cy="12.75" r="3.25" />
+    </Svg>
+  );
+}
+
+export function GridIcon({ className }) {
+  return (
+    <Svg className={className}>
+      <rect x="3.5" y="3.5" width="7" height="7" rx="1.2" />
+      <rect x="13.5" y="3.5" width="7" height="7" rx="1.2" />
+      <rect x="3.5" y="13.5" width="7" height="7" rx="1.2" />
+      <rect x="13.5" y="13.5" width="7" height="7" rx="1.2" />
+    </Svg>
+  );
+}
+
+export function InfoIcon({ className }) {
+  return (
+    <Svg className={className}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 11v5.2" />
+      <circle cx="12" cy="7.6" r="0.7" fill="currentColor" stroke="none" />
+    </Svg>
+  );
+}
+
+export function UserPlusIcon({ className }) {
+  return (
+    <Svg className={className}>
+      <circle cx="10" cy="8.2" r="3.5" />
+      <path d="M3.5 19.2c0-3.1 2.9-5.2 6.5-5.2s6.5 2.1 6.5 5.2" />
+      <path d="M19 8v6M16 11h6" />
+    </Svg>
+  );
+}
+
+export function UserCheckIcon({ className }) {
+  return (
+    <Svg className={className}>
+      <circle cx="9.8" cy="8.2" r="3.5" />
+      <path d="M3.2 19.2c0-3.1 2.9-5.2 6.6-5.2s6.6 2.1 6.6 5.2" />
+      <path d="m16.2 11.2 1.8 1.8 3.6-3.8" />
+    </Svg>
+  );
+}
+
+export function ExternalIcon({ className }) {
+  return (
+    <Svg className={className}>
+      <path d="M14 4.5h5.5V10" />
+      <path d="M19.5 4.5 11 13" />
+      <path d="M18.5 13.5v4.5a2 2 0 0 1-2 2h-10a2 2 0 0 1-2-2v-10a2 2 0 0 1 2-2H11" />
+    </Svg>
+  );
+}
