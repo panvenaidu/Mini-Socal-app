@@ -29,14 +29,14 @@ function cleanHandle(raw) {
   return val;
 }
 
-async function findUserByHandle(handle) {
+function findUserByHandle(handle, projection = '-password') {
   const lower = handle.toLowerCase();
   return User.findOne({
     $or: [
       { usernameLower: lower },
       { username: { $regex: `^${escapeRegExp(handle)}$`, $options: 'i' } },
     ],
-  }).select('-password');
+  }).select(projection);
 }
 
 async function attachAuthorMetaToPosts(posts) {
@@ -365,7 +365,7 @@ router.get('/:username', optionalAuth, async (req, res) => {
 
 // Tiny helper so Promise.all doesn't query User twice with separate logic.
 async function userDocPromise(handle) {
-  return findUserByHandle(handle).select('_id').lean();
+  return findUserByHandle(handle, '_id').lean();
 }
 
 // POST /api/users/:username/follow — atomic toggle
@@ -383,7 +383,7 @@ router.post('/:username/follow', auth, async (req, res) => {
 
     const userRx = { $regex: `^${escapeRegExp(handle)}$`, $options: 'i' };
     const [targetUserDoc, hasPost, hasComment] = await Promise.all([
-      findUserByHandle(handle).select('_id username').lean(),
+      findUserByHandle(handle, '_id username').lean(),
       Post.exists({ username: userRx }),
       Post.exists({ 'comments.username': userRx }),
     ]);
@@ -500,7 +500,7 @@ router.get('/:username/following', optionalAuth, async (req, res) => {
     const handle = cleanHandle(req.params.username);
     if (!handle) return res.status(400).json({ message: 'Invalid username' });
 
-    const targetUserDoc = await findUserByHandle(handle).select('_id').lean();
+    const targetUserDoc = await findUserByHandle(handle, '_id').lean();
     if (!targetUserDoc) {
       return res.json({ users: [], page: 1, hasMore: false, total: 0 });
     }
@@ -593,7 +593,7 @@ router.get('/:username/replies', async (req, res) => {
         { $match: { 'comments.username': userRx } },
         { $count: 'total' },
       ]),
-      findUserByHandle(handle).select('avatar displayName').lean(),
+      findUserByHandle(handle, 'avatar displayName').lean(),
     ]);
 
     const total = totalRows[0]?.total || 0;
@@ -627,7 +627,7 @@ router.get('/:username/likes', async (req, res) => {
     const handle = cleanHandle(req.params.username);
     if (!handle) return res.status(400).json({ message: 'Invalid username' });
 
-    const targetUserDoc = await findUserByHandle(handle).select('_id').lean();
+    const targetUserDoc = await findUserByHandle(handle, '_id').lean();
     if (!targetUserDoc) {
       return res.json({
         posts: [],
