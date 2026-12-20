@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { Avatar } from '../utils/avatar';
-import { timeAgo } from '../utils/timeAgo';
+import { fullDate, timeAgo } from '../utils/timeAgo';
+import { CloseIcon } from './Icons';
 
 export default function ImageLightbox({ post, onClose }) {
   useEffect(() => {
@@ -26,30 +27,39 @@ export default function ImageLightbox({ post, onClose }) {
       aria-label={`Photo by @${post.username}`}
       onClick={onClose}
     >
-      <div className="lightbox-shell" onClick={(e) => e.stopPropagation()}>
-        <div className="lightbox-head">
-          <div className="lightbox-author">
-            <Avatar username={post.username} size="avatar-small" />
-            <span className="lightbox-username">@{post.username}</span>
-            <span className="lightbox-time">· {timeAgo(post.createdAt)}</span>
-          </div>
-          <button
-            type="button"
-            className="lightbox-close"
-            onClick={onClose}
-            aria-label="Close image viewer"
-          >
-            ×
-          </button>
+      <div className="lightbox-topbar" onClick={(e) => e.stopPropagation()}>
+        <div className="lightbox-author">
+          <Avatar username={post.username} size="avatar-sm" />
+          <span className="lightbox-handle">@{post.username}</span>
+          <span className="lightbox-dot" aria-hidden="true">
+            ·
+          </span>
+          <time className="lightbox-time" title={fullDate(post.createdAt)}>
+            {timeAgo(post.createdAt)}
+          </time>
         </div>
-        <div className="lightbox-media">
-          <img
-            src={post.image}
-            alt={post.text ? `Image by @${post.username}` : `Post by @${post.username}`}
-          />
-        </div>
-        {post.text && <p className="lightbox-caption">{post.text}</p>}
+        <button
+          type="button"
+          className="lightbox-close"
+          onClick={onClose}
+          aria-label="Close image viewer"
+        >
+          <CloseIcon className="icon icon-sm" />
+        </button>
       </div>
+
+      <div className="lightbox-stage" onClick={(e) => e.stopPropagation()}>
+        <img
+          src={post.image}
+          alt={post.text ? `Image posted by @${post.username}` : `Photo by @${post.username}`}
+        />
+      </div>
+
+      {post.text && (
+        <p className="lightbox-caption" onClick={(e) => e.stopPropagation()}>
+          {post.text}
+        </p>
+      )}
     </div>
   );
 }

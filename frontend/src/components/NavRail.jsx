@@ -1,0 +1,158 @@
+import { Avatar } from '../utils/avatar';
+import {
+  BookmarkIcon,
+  BrandMark,
+  ClockIcon,
+  LogOutIcon,
+  MoonIcon,
+  PenIcon,
+  SparkFeedIcon,
+  SunIcon,
+  UserIcon,
+} from './Icons';
+
+export default function NavRail({
+  user,
+  sort,
+  authorFilter,
+  savedCount,
+  theme,
+  onSortChange,
+  onLogoClick,
+  onProfileClick,
+  onNewPostClick,
+  onLoginClick,
+  onLogout,
+  onToggleTheme,
+}) {
+  const isProfileActive =
+    Boolean(user) &&
+    sort !== 'saved' &&
+    authorFilter?.toLowerCase() === user.username.toLowerCase();
+
+  return (
+    <aside className="nav-rail" aria-label="Primary navigation">
+      <div className="nav-rail-inner">
+        <div className="nav-rail-top">
+          <button
+            type="button"
+            className="rail-brand"
+            onClick={onLogoClick}
+            aria-label="3W Social home"
+          >
+            <BrandMark size={32} />
+            <span className="rail-brand-text">3W Social</span>
+          </button>
+
+          <nav className="rail-nav" aria-label="Feed views">
+            <button
+              type="button"
+              className={
+                sort === 'foryou' && !isProfileActive
+                  ? 'rail-link active'
+                  : 'rail-link'
+              }
+              aria-current={sort === 'foryou' && !isProfileActive ? 'page' : undefined}
+              onClick={() => onSortChange('foryou')}
+            >
+              <SparkFeedIcon active={sort === 'foryou' && !isProfileActive} />
+              <span className="rail-label">For You</span>
+            </button>
+
+            <button
+              type="button"
+              className={
+                sort === 'latest' && !isProfileActive
+                  ? 'rail-link active'
+                  : 'rail-link'
+              }
+              aria-current={sort === 'latest' && !isProfileActive ? 'page' : undefined}
+              onClick={() => onSortChange('latest')}
+            >
+              <ClockIcon active={sort === 'latest' && !isProfileActive} />
+              <span className="rail-label">Latest</span>
+            </button>
+
+            <button
+              type="button"
+              className={sort === 'saved' ? 'rail-link active' : 'rail-link'}
+              aria-current={sort === 'saved' ? 'page' : undefined}
+              onClick={() => onSortChange('saved')}
+            >
+              <BookmarkIcon filled={sort === 'saved'} />
+              <span className="rail-label">Saved</span>
+              {savedCount > 0 && <span className="rail-badge">{savedCount}</span>}
+            </button>
+
+            {user && (
+              <button
+                type="button"
+                className={isProfileActive ? 'rail-link active' : 'rail-link'}
+                aria-current={isProfileActive ? 'page' : undefined}
+                onClick={onProfileClick}
+              >
+                <UserIcon active={isProfileActive} />
+                <span className="rail-label">Profile</span>
+              </button>
+            )}
+          </nav>
+
+          <button
+            type="button"
+            className="btn btn-accent rail-compose-btn"
+            onClick={onNewPostClick}
+            title={user ? 'Write a new post (N)' : 'Log in to post'}
+          >
+            <PenIcon className="icon icon-sm" />
+            <span className="rail-label">New post</span>
+          </button>
+        </div>
+
+        <div className="nav-rail-bottom">
+          <button
+            type="button"
+            className="rail-utility-btn"
+            onClick={onToggleTheme}
+            aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+            title={theme === 'dark' ? 'Light mode' : 'Dark mode'}
+          >
+            {theme === 'dark' ? <SunIcon /> : <MoonIcon />}
+            <span className="rail-label">{theme === 'dark' ? 'Light mode' : 'Dark mode'}</span>
+          </button>
+
+          {user ? (
+            <div className="rail-account">
+              <button
+                type="button"
+                className="rail-account-main"
+                onClick={onProfileClick}
+                title={`View posts by @${user.username}`}
+              >
+                <Avatar username={user.username} size="avatar-sm" />
+                <span className="rail-account-name">@{user.username}</span>
+              </button>
+              <button
+                type="button"
+                className="icon-btn rail-logout-btn"
+                onClick={onLogout}
+                aria-label="Log out"
+                title="Log out"
+              >
+                <LogOutIcon className="icon icon-sm" />
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-ink rail-signin-btn"
+              onClick={onLoginClick}
+            >
+              <UserIcon className="icon icon-sm" />
+              <span className="rail-label">Log in</span>
+            </button>
+          )}
+        </div>
+      </div>
+    </aside>
+  );
+}

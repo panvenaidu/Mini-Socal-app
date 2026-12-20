@@ -1,24 +1,11 @@
 import { Avatar } from '../utils/avatar';
+import { CloseIcon, SearchIcon } from './Icons';
 
-function SearchIcon() {
-  return (
-    <svg
-      className="icon search-icon"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.9"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <circle cx="11" cy="11" r="7" />
-      <path d="m20 20-3.5-3.5" />
-    </svg>
-  );
+function engagementScore(author) {
+  return (author.totalLikes || 0) * 2 + (author.totalComments || 0) * 3 + (author.postCount || 0);
 }
 
-export default function Sidebar({
+export function DiscoverContent({
   searchInputRef,
   searchQuery,
   onSearchChange,
@@ -27,110 +14,175 @@ export default function Sidebar({
   activeAuthor,
   onTagClick,
   onAuthorClick,
+  refreshing = false,
+  compact = false,
+  showSearchShortcut = true,
+  hasUser = false,
 }) {
   const tags = trending?.tags || [];
   const authors = trending?.authors || [];
   const stats = trending?.stats;
+  const maxScore = authors.reduce((max, a) => Math.max(max, engagementScore(a)), 1);
 
   return (
-    <aside className="sidebar" aria-label="Discover">
-      <div className="sidebar-sticky">
-        <div className="search-box">
-          <SearchIcon />
-          <input
-            ref={searchInputRef}
-            type="search"
-            value={searchQuery}
-            onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="Search posts, #tags, @users"
-            aria-label="Search posts"
-          />
-          {searchQuery ? (
-            <button
-              type="button"
-              className="search-clear"
-              onClick={() => onSearchChange('')}
-              aria-label="Clear search"
-            >
-              ×
-            </button>
-          ) : (
-            <kbd className="kbd-hint" aria-hidden="true">
+    <div className={compact ? 'discover-panel discover-compact' : 'discover-panel'}>
+      <div className="search-field">
+        <SearchIcon className="icon icon-sm search-field-icon" />
+        <input
+          ref={searchInputRef}
+          type="search"
+          value={searchQuery}
+          onChange={(e) => onSearchChange(e.target.value)}
+          placeholder="Search posts, #tags, @users"
+          aria-label="Search posts"
+        />
+        {searchQuery ? (
+          <button
+            type="button"
+            className="search-field-clear"
+            onClick={() => onSearchChange('')}
+            aria-label="Clear search"
+          >
+            <CloseIcon className="icon icon-xs" />
+          </button>
+        ) : (
+          showSearchShortcut && (
+            <kbd className="kbd-key" aria-hidden="true">
               /
             </kbd>
-          )}
-        </div>
-
-        {tags.length > 0 && (
-          <section className="card sidebar-card">
-            <h2 className="sidebar-title">Trending topics</h2>
-            <div className="tag-list">
-              {tags.map(({ tag, count }) => {
-                const isActive = activeTag?.toLowerCase() === tag.toLowerCase();
-                return (
-                  <button
-                    key={tag}
-                    type="button"
-                    className={isActive ? 'tag-chip active' : 'tag-chip'}
-                    onClick={() => onTagClick(isActive ? null : tag)}
-                  >
-                    <span>#{tag}</span>
-                    <span className="tag-count">{count}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </section>
+          )
         )}
+      </div>
 
-        {authors.length > 0 && (
-          <section className="card sidebar-card">
-            <h2 className="sidebar-title">Top contributors</h2>
-            <ul className="contributor-list">
-              {authors.map((a) => {
-                const isActive =
-                  activeAuthor?.toLowerCase() === a.username.toLowerCase();
-                return (
-                  <li key={a.username}>
-                    <button
-                      type="button"
-                      className={
-                        isActive ? 'contributor-row active' : 'contributor-row'
-                      }
-                      onClick={() => onAuthorClick(isActive ? null : a.username)}
-                    >
-                      <Avatar username={a.username} size="avatar-small" />
-                      <span className="contributor-meta">
-                        <span className="contributor-name">@{a.username}</span>
-                        <span className="contributor-sub">
-                          {a.postCount} {a.postCount === 1 ? 'post' : 'posts'} ·{' '}
+      {authors.length > 0 && (
+        <section className="rail-section" aria-labelledby={compact ? 'voices-mobile-h' : 'voices-desk-h'}>
+          <div className="rail-section-head">
+            <h2 id={compact ? 'voices-mobile-h' : 'voices-desk-h'} className="rail-section-title">
+              Active voices
+            </h2>
+            <span className="rail-section-meta">Engagement</span>
+          </div>
+          <ol className="voice-list">
+            {authors.map((a, index) => {
+              const isActive =
+                activeAuthor?.toLowerCase() === a.username.toLowerCase();
+              const score = engagementScore(a);
+              const pct = Math.max(8, Math.round((score / maxScore) * 100));
+              return (
+                <li key={a.username}>
+                  <button
+                    type="button"
+                    className={isActive ? 'voice-row active' : 'voice-row'}
+                    onClick={() => onAuthorClick(isActive ? null : a.username)}
+                  >
+                    <span className="voice-rank" aria-hidden="true">
+                      {index + 1}
+                    </span>
+                    <Avatar username={a.username} size="avatar-sm" />
+                    <span className="voice-info">
+                      <span className="voice-top">
+                        <span className="voice-handle">@{a.username}</span>
+                        <span className="voice-likes">
                           {a.totalLikes} {a.totalLikes === 1 ? 'like' : 'likes'}
                         </span>
                       </span>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          </section>
-        )}
+                      <span className="voice-sub">
+                        {a.postCount} {a.postCount === 1 ? 'post' : 'posts'} ·{' '}
+                        {a.totalComments} {a.totalComments === 1 ? 'reply' : 'replies'}
+                      </span>
+                      <span className="voice-meter" aria-hidden="true">
+                        <span
+                          className="voice-meter-fill"
+                          style={{ width: `${pct}%` }}
+                        />
+                      </span>
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ol>
+        </section>
+      )}
 
-        {stats && stats.totalPosts > 0 && (
-          <section className="card sidebar-card sidebar-stats">
-            <div className="stat-item">
-              <span className="stat-value">{stats.totalPosts}</span>
-              <span className="stat-label">Posts</span>
-            </div>
-            <div className="stat-item">
-              <span className="stat-value">{stats.totalLikes}</span>
-              <span className="stat-label">Likes</span>
-            </div>
-            <div className="stat-item">
-              <span className="stat-value">{stats.totalComments}</span>
-              <span className="stat-label">Comments</span>
-            </div>
-          </section>
+      <section className="rail-section" aria-labelledby={compact ? 'topics-mobile-h' : 'topics-desk-h'}>
+        <div className="rail-section-head">
+          <h2 id={compact ? 'topics-mobile-h' : 'topics-desk-h'} className="rail-section-title">
+            Topics
+          </h2>
+        </div>
+        {tags.length > 0 ? (
+          <ul className="topic-list">
+            {tags.map(({ tag, count }) => {
+              const isActive = activeTag?.toLowerCase() === tag.toLowerCase();
+              return (
+                <li key={tag}>
+                  <button
+                    type="button"
+                    className={isActive ? 'topic-row active' : 'topic-row'}
+                    onClick={() => onTagClick(isActive ? null : tag)}
+                  >
+                    <span className="topic-name">#{tag}</span>
+                    <span className="topic-count">
+                      {count} {count === 1 ? 'post' : 'posts'}
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        ) : (
+          <p className="rail-empty-note">
+            No hashtags yet. Include <code>#topic</code> in a post to start one.
+          </p>
         )}
+      </section>
+
+      {stats && stats.totalPosts > 0 && (
+        <section className="rail-section rail-pulse" aria-label="Community activity">
+          <div className="pulse-status">
+            <span className={refreshing ? 'status-dot syncing' : 'status-dot'} aria-hidden="true" />
+            <span>{refreshing ? 'Syncing feed…' : 'Live community'}</span>
+          </div>
+          <dl className="pulse-ledger">
+            <div className="pulse-cell">
+              <dd>{stats.totalPosts}</dd>
+              <dt>Posts</dt>
+            </div>
+            <div className="pulse-cell">
+              <dd>{stats.totalLikes}</dd>
+              <dt>Likes</dt>
+            </div>
+            <div className="pulse-cell">
+              <dd>{stats.totalComments}</dd>
+              <dt>Comments</dt>
+            </div>
+          </dl>
+        </section>
+      )}
+
+      {!compact && (
+        <footer className="rail-colophon">
+          <span>3W Social · React · Express · MongoDB</span>
+          <span className="rail-shortcuts">
+            <kbd className="kbd-key-inline">/</kbd> search
+            {hasUser && (
+              <>
+                {' '}· <kbd className="kbd-key-inline">N</kbd> new post
+              </>
+            )}
+          </span>
+        </footer>
+      )}
+    </div>
+  );
+}
+
+export default function Sidebar(props) {
+  return (
+    <aside className="discover-rail" aria-label="Discover">
+      <div className="discover-rail-sticky">
+        <DiscoverContent {...props} />
       </div>
     </aside>
   );

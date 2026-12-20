@@ -1,39 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
+import { BrandMark, CloseIcon, EyeIcon } from './Icons';
 
 const USERNAME_RE = /^[A-Za-z0-9_.]{2,30}$/;
-
-function EyeIcon({ off }) {
-  return off ? (
-    <svg
-      className="icon icon-sm"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
-      <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
-      <path d="m1 1 22 22" />
-    </svg>
-  ) : (
-    <svg
-      className="icon icon-sm"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8Z" />
-      <circle cx="12" cy="12" r="3" />
-    </svg>
-  );
-}
 
 export default function AuthModal({
   mode,
@@ -86,24 +54,53 @@ export default function AuthModal({
         className="modal"
         role="dialog"
         aria-modal="true"
-        aria-label={isLogin ? 'Log in' : 'Create account'}
+        aria-labelledby="auth-modal-title"
       >
         <button
           type="button"
           className="modal-close"
           onClick={onClose}
           disabled={submitting}
-          aria-label="Close"
+          aria-label="Close dialog"
         >
-          ×
+          <CloseIcon className="icon icon-sm" />
         </button>
-        <span className="brand-mark brand-mark-large">3W</span>
-        <h2>{isLogin ? 'Welcome back' : 'Create your account'}</h2>
+
+        <div className="modal-brand">
+          <BrandMark size={38} />
+        </div>
+
+        <h2 id="auth-modal-title" className="modal-title">
+          {isLogin ? 'Welcome back' : 'Create an account'}
+        </h2>
         <p className="modal-sub">
           {isLogin
-            ? 'Log in to post, like, bookmark, and comment.'
-            : 'Join 3W Social to share updates with the community.'}
+            ? 'Sign in to post updates, like, save, and reply.'
+            : 'Pick a handle to join the 3W Social community.'}
         </p>
+
+        <div className="auth-switch" role="tablist" aria-label="Authentication mode">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={isLogin}
+            className={isLogin ? 'auth-switch-tab active' : 'auth-switch-tab'}
+            disabled={submitting}
+            onClick={() => onModeChange('login')}
+          >
+            Log in
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={!isLogin}
+            className={!isLogin ? 'auth-switch-tab active' : 'auth-switch-tab'}
+            disabled={submitting}
+            onClick={() => onModeChange('register')}
+          >
+            Create account
+          </button>
+        </div>
 
         <form className="auth-form" onSubmit={onSubmit}>
           {!isLogin && (
@@ -121,11 +118,12 @@ export default function AuthModal({
               />
               {usernameInvalid && (
                 <span className="field-hint error">
-                  2–30 chars: letters, numbers, dots, or underscores
+                  Use 2–30 letters, numbers, dots, or underscores.
                 </span>
               )}
             </label>
           )}
+
           <label className="field">
             <span>Email</span>
             <input
@@ -139,12 +137,13 @@ export default function AuthModal({
               required
             />
           </label>
+
           <label className="field">
             <span>Password</span>
             <div className="password-wrap">
               <input
                 type={showPassword ? 'text' : 'password'}
-                placeholder={isLogin ? '••••••••' : 'At least 8 characters'}
+                placeholder={isLogin ? 'Enter password' : 'At least 8 characters'}
                 autoComplete={isLogin ? 'current-password' : 'new-password'}
                 value={form.password}
                 onChange={set('password')}
@@ -158,12 +157,12 @@ export default function AuthModal({
                 aria-label={showPassword ? 'Hide password' : 'Show password'}
                 tabIndex={-1}
               >
-                <EyeIcon off={showPassword} />
+                <EyeIcon off={showPassword} className="icon icon-sm" />
               </button>
             </div>
             {passwordTooShort && (
               <span className="field-hint error">
-                Password must be at least 8 characters
+                Password must be at least 8 characters.
               </span>
             )}
           </label>
@@ -176,7 +175,7 @@ export default function AuthModal({
 
           <button
             type="submit"
-            className="btn btn-primary btn-block"
+            className="btn btn-accent btn-block"
             disabled={submitting || usernameInvalid || passwordTooShort}
           >
             {submitting
@@ -188,18 +187,6 @@ export default function AuthModal({
                 : 'Create account'}
           </button>
         </form>
-
-        <p className="modal-switch">
-          {isLogin ? 'New here?' : 'Already have an account?'}{' '}
-          <button
-            type="button"
-            className="link-btn"
-            disabled={submitting}
-            onClick={() => onModeChange(isLogin ? 'register' : 'login')}
-          >
-            {isLogin ? 'Create account' : 'Log in'}
-          </button>
-        </p>
       </div>
     </div>
   );

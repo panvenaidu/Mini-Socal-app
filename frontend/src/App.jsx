@@ -1,13 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from './api';
-import TopBar from './components/TopBar';
+import NavRail from './components/NavRail';
+import { MobileBottomNav, MobileTopHeader } from './components/MobileBar';
 import AuthModal from './components/AuthModal';
 import Composer from './components/Composer';
 import PostCard, { idOf } from './components/PostCard';
 import SkeletonCard from './components/SkeletonCard';
 import Toast from './components/Toast';
-import Sidebar from './components/Sidebar';
+import Sidebar, { DiscoverContent } from './components/Sidebar';
 import ImageLightbox from './components/ImageLightbox';
+import {
+  ArrowLeftIcon,
+  ArrowUpIcon,
+  BookmarkIcon,
+  CloseIcon,
+  RefreshIcon,
+  SearchIcon,
+} from './components/Icons';
 import { Avatar } from './utils/avatar';
 
 const PAGE_LIMIT = 10;
@@ -139,6 +148,7 @@ export default function App() {
 
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(false);
+  const [feedTotal, setFeedTotal] = useState(0);
   const [loadingInitial, setLoadingInitial] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -199,7 +209,7 @@ export default function App() {
       // Ignore storage errors
     }
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', theme === 'dark' ? '#0B0F17' : '#F8FAFC');
+    if (meta) meta.setAttribute('content', theme === 'dark' ? '#0d0d0c' : '#f7f7f5');
   }, [theme]);
 
   // Persist saved bookmarks.
@@ -219,24 +229,46 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [searchInput]);
 
-  // Global "/" shortcut to focus search, plus scroll watcher for "Back to top".
+  // Exit mobile-only Discover view cleanly if viewport widens to desktop.
+  useEffect(() => {
+    const onResize = () => {
+      if (window.innerWidth >= 1120 && stateRef.current.sort === 'discover') {
+        setSort('foryou');
+      }
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  // Keyboard shortcuts: "/" focuses search, "n" focuses composer.
   useEffect(() => {
     const onKey = (e) => {
-      if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
       const tag = document.activeElement?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || document.activeElement?.isContentEditable) {
         return;
       }
-      e.preventDefault();
-      if (window.innerWidth >= 1020) {
-        searchInputRef.current?.focus();
-      } else {
-        setMobileSearchOpen(true);
-        setTimeout(() => mobileSearchRef.current?.focus(), 40);
+      if (e.key === '/') {
+        e.preventDefault();
+        if (window.innerWidth >= 1120) {
+          searchInputRef.current?.focus();
+        } else {
+          setMobileSearchOpen(true);
+          setTimeout(() => mobileSearchRef.current?.focus(), 40);
+        }
+      } else if (e.key.toLowerCase() === 'n' && stateRef.current.user) {
+        e.preventDefault();
+        if (stateRef.current.sort === 'saved' || stateRef.current.sort === 'discover') {
+          setSort('foryou');
+        }
+        setAuthorFilter(null);
+        setAuthorStats(null);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        setTimeout(() => composerTextareaRef.current?.focus(), 140);
       }
     };
     const onScroll = () => {
-      setShowBackToTop(window.scrollY > 600);
+      setShowBackToTop(window.scrollY > 560);
     };
     document.addEventListener('keydown', onKey);
     window.addEventListener('scroll', onScroll, { passive: true });
@@ -322,7 +354,8 @@ export default function App() {
 
   const loadFirstPage = useCallback(
     async (mode = 'initial') => {
-      if (stateRef.current.sort === 'saved') {
+      const currentSort = stateRef.current.sort;
+      if (currentSort === 'saved' || currentSort === 'discover') {
         setLoadingInitial(false);
         setRefreshing(false);
         return;
@@ -356,6 +389,7 @@ export default function App() {
         setPosts(dedupePosts(data.posts));
         setPage(data.page || 1);
         setHasMore(data.hasMore);
+        setFeedTotal(data.total);
         setAuthorStats(authorVal ? data.authorStats : null);
         setPendingNewPosts([]);
       } catch (err) {
@@ -374,7 +408,7 @@ export default function App() {
   );
 
   useEffect(() => {
-    if (sort === 'saved') {
+    if (sort === 'saved' || sort === 'discover') {
       setLoadingInitial(false);
       return;
     }
@@ -400,7 +434,15 @@ export default function App() {
       hasMore: more,
       loadingInitial: initial,
     } = stateRef.current;
-    if (sortVal === 'saved' || !more || initial || loadingMoreRef.current) return;
+    if (
+      sortVal === 'saved' ||
+      sortVal === 'discover' ||
+      !more ||
+      initial ||
+      loadingMoreRef.current
+    ) {
+      return;
+    }
     loadingMoreRef.current = true;
     setLoadingMore(true);
     const seq = feedSeqRef.current;
@@ -414,6 +456,7 @@ export default function App() {
       setPosts((prev) => mergePosts(prev, data.posts));
       setPage(data.page || currentPage + 1);
       setHasMore(data.hasMore);
+      setFeedTotal(data.total);
     } catch (err) {
       if (seq === feedSeqRef.current) toastError(err);
     } finally {
@@ -424,7 +467,7 @@ export default function App() {
 
   useEffect(() => {
     const sentinel = sentinelRef.current;
-    if (!sentinel || !hasMore || sort === 'saved') return undefined;
+    if (!sentinel || !hasMore || sort === 'saved' || sort === 'discover') return undefined;
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) loadMore();
@@ -435,7 +478,7 @@ export default function App() {
     return () => observer.disconnect();
   }, [hasMore, loadingInitial, posts.length, sort, loadMore]);
 
-  // Poll for newer posts every 30s while visible (skip on Saved or search).
+  // Poll for newer posts every 30s while visible.
   useEffect(() => {
     const tick = async () => {
       if (document.hidden || pollingRef.current) return;
@@ -447,7 +490,7 @@ export default function App() {
         posts: current,
         loadingInitial: initial,
       } = stateRef.current;
-      if (initial || sortVal === 'saved' || qVal) return;
+      if (initial || sortVal === 'saved' || sortVal === 'discover' || qVal) return;
       pollingRef.current = true;
       const seq = feedSeqRef.current;
       try {
@@ -479,7 +522,7 @@ export default function App() {
     return () => clearInterval(interval);
   }, [sort, authorFilter, tagFilter, debouncedQuery]);
 
-  // Deep-link #post-<id>: scroll if present, otherwise fetch single post from API.
+  // Deep-link #post-<id>: scroll if present, otherwise fetch single post.
   useEffect(() => {
     if (hashHandledRef.current || loadingInitial) return;
     const match = window.location.hash.match(/^#post-([a-fA-F0-9]{24})$/);
@@ -562,7 +605,11 @@ export default function App() {
   };
 
   const handleSortChange = (next) => {
-    if (next === sort) {
+    if (next === 'foryou' || next === 'latest') {
+      setAuthorFilter(null);
+      setAuthorStats(null);
+    }
+    if (next === sort && !authorFilter) {
       window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
@@ -571,16 +618,30 @@ export default function App() {
   };
 
   const handleAuthorClick = useCallback((username) => {
-    setSort((prev) => (prev === 'saved' ? 'foryou' : prev));
+    setSort((prev) => (prev === 'saved' || prev === 'discover' ? 'foryou' : prev));
     setAuthorFilter(username || null);
+    setMobileSearchOpen(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
   const handleTagClick = useCallback((tag) => {
-    setSort((prev) => (prev === 'saved' ? 'foryou' : prev));
+    setSort((prev) => (prev === 'saved' || prev === 'discover' ? 'foryou' : prev));
     setTagFilter(tag || null);
+    setMobileSearchOpen(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
+
+  const handleNewPostClick = () => {
+    if (!user) {
+      requireAuth();
+      return;
+    }
+    if (sort === 'saved' || sort === 'discover') setSort('foryou');
+    setAuthorFilter(null);
+    setAuthorStats(null);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    setTimeout(() => composerTextareaRef.current?.focus(), 140);
+  };
 
   const handleLogoClick = () => {
     const isHome =
@@ -594,6 +655,7 @@ export default function App() {
       setTagFilter(null);
       setSearchInput('');
       setDebouncedQuery('');
+      setMobileSearchOpen(false);
       setSort('foryou');
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -622,7 +684,7 @@ export default function App() {
           showToast('Removed from Saved');
           return next;
         }
-        showToast('Post saved');
+        showToast('Saved to bookmarks');
         return { ...prev, [id]: post };
       });
     },
@@ -639,11 +701,13 @@ export default function App() {
       if (post?._id) {
         if (
           sort !== 'saved' &&
+          sort !== 'discover' &&
           (!authorFilter || post.username === authorFilter) &&
           !tagFilter &&
           !debouncedQuery
         ) {
           setPosts((prev) => mergePosts([post], prev));
+          setFeedTotal((n) => n + 1);
         }
       } else {
         loadFirstPage('refresh');
@@ -699,20 +763,17 @@ export default function App() {
       ? currentLikedBy.filter((u) => u !== user.username)
       : [user.username, ...currentLikedBy.filter((u) => u !== user.username)];
 
-    const optimisticPost = {
+    syncUpdatedPost({
       ...current,
       likes: optimisticLikes,
       likedBy: optimisticLikedBy,
-    };
-    syncUpdatedPost(optimisticPost);
+    });
 
     addPending(setPendingLikes, pendingLikesRef, id);
     try {
       const data = await api(`/posts/${id}/like`, { method: 'POST' });
       const updated = data?.post || data;
-      if (updated?._id) {
-        syncUpdatedPost(updated);
-      }
+      if (updated?._id) syncUpdatedPost(updated);
       loadTrending();
     } catch (err) {
       syncUpdatedPost({ ...current, likes: currentLikes, likedBy: currentLikedBy });
@@ -725,10 +786,10 @@ export default function App() {
   const handleComment = async (post, text) => {
     if (!user) {
       requireAuth();
-      throw new Error('Log in to comment');
+      throw new Error('Log in to reply');
     }
     const id = String(post._id);
-    if (pendingCommentsRef.current.has(id)) throw new Error('Comment already sending');
+    if (pendingCommentsRef.current.has(id)) throw new Error('Reply already sending');
     addPending(setPendingComments, pendingCommentsRef, id);
     try {
       const data = await api(`/posts/${id}/comments`, {
@@ -755,6 +816,7 @@ export default function App() {
     try {
       await api(`/posts/${id}`, { method: 'DELETE' });
       setPosts((prev) => prev.filter((p) => String(p._id) !== id));
+      setFeedTotal((n) => Math.max(0, n - 1));
       setSavedMap((prev) => {
         if (!prev[id]) return prev;
         const next = { ...prev };
@@ -784,7 +846,7 @@ export default function App() {
         syncUpdatedPost(updated);
       }
       loadTrending();
-      showToast('Comment deleted');
+      showToast('Reply deleted');
     } catch (err) {
       toastError(err);
     } finally {
@@ -803,285 +865,388 @@ export default function App() {
   const displayedPosts = sort === 'saved' ? savedPosts : posts;
   const hasActiveFilters = Boolean(authorFilter || tagFilter || debouncedQuery);
 
+  const authorRank = useMemo(() => {
+    if (!authorFilter || !trending?.authors?.length) return null;
+    const idx = trending.authors.findIndex(
+      (a) => a.username.toLowerCase() === authorFilter.toLowerCase(),
+    );
+    return idx >= 0 ? idx + 1 : null;
+  }, [authorFilter, trending]);
+
+  // Header title & subtitle derived strictly from current view.
+  const isFilteredView =
+    sort !== 'saved' && sort !== 'discover' && Boolean(authorFilter || tagFilter || debouncedQuery);
+  let streamTitle = 'For You';
+  let streamSub = '';
+  if (sort === 'latest') {
+    streamTitle = 'Latest';
+    streamSub = feedTotal > 0 ? `${feedTotal} posts` : '';
+  } else if (sort === 'saved') {
+    streamTitle = 'Saved';
+    streamSub = savedCount > 0 ? `${savedCount} bookmarked` : '';
+  } else if (sort === 'discover') {
+    streamTitle = 'Discover';
+  } else if (authorFilter) {
+    streamTitle = `@${authorFilter}`;
+    streamSub = authorStats ? `${authorStats.postCount} posts` : '';
+  } else if (tagFilter) {
+    streamTitle = `#${tagFilter}`;
+    streamSub = !loadingInitial ? `${feedTotal} matching` : '';
+  } else if (debouncedQuery) {
+    streamTitle = `"${debouncedQuery}"`;
+    streamSub = !loadingInitial ? `${feedTotal} results` : '';
+  } else if (feedTotal > 0) {
+    streamSub = `${feedTotal} posts`;
+  }
+
+  const handleToggleTheme = () => setTheme((t) => (t === 'dark' ? 'light' : 'dark'));
+
+  const handleSearchInput = (val) => {
+    setSearchInput(val);
+    if (sort === 'saved' || sort === 'discover') setSort('foryou');
+  };
+
   return (
     <div className="app">
-      <TopBar
+      <MobileTopHeader
         user={user}
-        sort={sort}
-        savedCount={savedCount}
         theme={theme}
-        mobileSearchOpen={mobileSearchOpen}
-        onSortChange={handleSortChange}
+        searchOpen={mobileSearchOpen}
         onLogoClick={handleLogoClick}
-        onLoginClick={() => openAuth('login')}
-        onLogout={handleLogout}
-        onUsernameClick={handleAuthorClick}
-        onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-        onToggleMobileSearch={() => {
+        onToggleSearch={() => {
           setMobileSearchOpen((open) => {
             const next = !open;
             if (next) setTimeout(() => mobileSearchRef.current?.focus(), 40);
             return next;
           });
         }}
+        onToggleTheme={handleToggleTheme}
+        onLoginClick={() => openAuth('login')}
+        onProfileClick={() => user && handleAuthorClick(user.username)}
+        onLogout={handleLogout}
       />
 
       {mobileSearchOpen && (
         <div className="mobile-search-drawer">
-          <div className="search-box">
+          <div className="search-field">
+            <SearchIcon className="icon icon-sm search-field-icon" />
             <input
               ref={mobileSearchRef}
               type="search"
               value={searchInput}
-              onChange={(e) => {
-                setSearchInput(e.target.value);
-                if (sort === 'saved') setSort('foryou');
-              }}
-              placeholder="Search posts, #tags, @users…"
+              onChange={(e) => handleSearchInput(e.target.value)}
+              placeholder="Search posts, #tags, @users"
               aria-label="Search posts"
             />
             {searchInput && (
               <button
                 type="button"
-                className="search-clear"
+                className="search-field-clear"
                 onClick={() => setSearchInput('')}
                 aria-label="Clear search"
               >
-                ×
+                <CloseIcon className="icon icon-xs" />
               </button>
             )}
           </div>
         </div>
       )}
 
-      {pendingNewPosts.length > 0 && sort !== 'saved' && (
-        <button
-          type="button"
-          className="new-posts-pill"
-          onClick={handleNewPostsClick}
-        >
-          {pendingNewPosts.length} new{' '}
-          {pendingNewPosts.length === 1 ? 'post' : 'posts'} ↑
-        </button>
-      )}
+      <div className="workspace">
+        <NavRail
+          user={user}
+          sort={sort}
+          authorFilter={authorFilter}
+          savedCount={savedCount}
+          theme={theme}
+          onSortChange={handleSortChange}
+          onLogoClick={handleLogoClick}
+          onProfileClick={() => user && handleAuthorClick(user.username)}
+          onNewPostClick={handleNewPostClick}
+          onLoginClick={() => openAuth('login')}
+          onLogout={handleLogout}
+          onToggleTheme={handleToggleTheme}
+        />
 
-      <div className="app-shell">
-        <main className="feed-column">
-          {sort !== 'saved' && !authorFilter && (
-            <Composer
-              user={user}
-              onCreate={handleCreatePost}
-              onRequireAuth={requireAuth}
-              showToast={showToast}
-              textareaRef={composerTextareaRef}
-            />
-          )}
-
-          {authorFilter && sort !== 'saved' && (
-            <section className="card profile-banner" aria-label={`Profile @${authorFilter}`}>
-              <div className="profile-banner-top">
-                <Avatar username={authorFilter} size="avatar-lg" />
-                <div className="profile-banner-meta">
-                  <h1>@{authorFilter}</h1>
-                  <p>
-                    {authorStats
-                      ? `${authorStats.postCount} ${authorStats.postCount === 1 ? 'post' : 'posts'} · ${authorStats.totalLikes} ${authorStats.totalLikes === 1 ? 'like' : 'likes'} · ${authorStats.totalComments} ${authorStats.totalComments === 1 ? 'comment' : 'comments'}`
-                      : 'Loading profile stats…'}
-                  </p>
-                </div>
+        <main className="stream" aria-label="Feed stream">
+          <header className="stream-header">
+            <div className="stream-header-left">
+              {isFilteredView && (
                 <button
                   type="button"
-                  className="btn btn-ghost btn-small"
-                  onClick={() => {
-                    setAuthorFilter(null);
-                    setAuthorStats(null);
-                  }}
+                  className="icon-btn header-back-btn"
+                  onClick={handleLogoClick}
+                  aria-label="Back to main feed"
                 >
-                  All posts
+                  <ArrowLeftIcon className="icon icon-sm" />
                 </button>
+              )}
+              <div className="stream-heading-group">
+                <h1 className="stream-title">{streamTitle}</h1>
+                {streamSub && <span className="stream-sub">{streamSub}</span>}
               </div>
-            </section>
-          )}
-
-          <div className="feed-toolbar">
-            <div className="active-filters">
-              {sort === 'saved' && (
-                <span className="filter-pill">
-                  Saved bookmarks ({savedCount})
-                </span>
-              )}
-              {tagFilter && sort !== 'saved' && (
-                <span className="filter-pill filter-pill-accent">
-                  #{tagFilter}
-                  <button
-                    type="button"
-                    className="filter-pill-clear"
-                    aria-label={`Clear #${tagFilter} filter`}
-                    onClick={() => setTagFilter(null)}
-                  >
-                    ×
-                  </button>
-                </span>
-              )}
-              {debouncedQuery && sort !== 'saved' && (
-                <span className="filter-pill">
-                  Search: &ldquo;{debouncedQuery}&rdquo;
-                  <button
-                    type="button"
-                    className="filter-pill-clear"
-                    aria-label="Clear search"
-                    onClick={() => {
-                      setSearchInput('');
-                      setDebouncedQuery('');
-                    }}
-                  >
-                    ×
-                  </button>
-                </span>
-              )}
             </div>
 
-            {sort !== 'saved' && (
+            <div className="stream-header-actions">
               <button
                 type="button"
-                className="btn btn-ghost btn-small refresh-btn"
-                disabled={refreshing || loadingInitial}
+                className={
+                  mobileSearchOpen
+                    ? 'icon-btn tablet-search-btn active'
+                    : 'icon-btn tablet-search-btn'
+                }
                 onClick={() => {
-                  loadFirstPage('refresh');
-                  loadTrending();
+                  setMobileSearchOpen((open) => {
+                    const next = !open;
+                    if (next) setTimeout(() => mobileSearchRef.current?.focus(), 40);
+                    return next;
+                  });
                 }}
+                aria-label="Toggle search"
+                aria-pressed={mobileSearchOpen}
+                title="Search (/)"
               >
-                <svg
-                  className={refreshing ? 'icon spin' : 'icon'}
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.8"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
+                <SearchIcon className="icon icon-sm" />
+              </button>
+
+              {sort !== 'saved' && sort !== 'discover' && (
+                <button
+                  type="button"
+                  className="icon-btn refresh-trigger"
+                  disabled={refreshing || loadingInitial}
+                  onClick={() => {
+                    loadFirstPage('refresh');
+                    loadTrending();
+                  }}
+                  aria-label="Refresh feed"
+                  title="Refresh feed"
                 >
-                  <path d="M21 12a9 9 0 1 1-2.64-6.36" />
-                  <path d="M21 3v6h-6" />
-                </svg>
-                {refreshing ? 'Refreshing…' : 'Refresh'}
-              </button>
-            )}
-          </div>
+                  <RefreshIcon className={refreshing ? 'icon icon-sm spin' : 'icon icon-sm'} />
+                </button>
+              )}
+            </div>
+          </header>
 
-          {showWakingHint && loadingInitial && sort !== 'saved' && (
-            <p className="waking-hint">
-              Waking up server… this can take a few seconds.
-            </p>
-          )}
-
-          {feedError && !loadingInitial && sort !== 'saved' && (
-            <div className="card empty-state" role="alert">
-              <p>{feedError}</p>
-              <button
-                type="button"
-                className="btn btn-primary btn-small"
-                disabled={refreshing}
-                onClick={() => loadFirstPage('initial')}
-              >
-                Try again
-              </button>
+          {mobileSearchOpen && (
+            <div className="tablet-search-drawer">
+              <div className="search-field">
+                <SearchIcon className="icon icon-sm search-field-icon" />
+                <input
+                  type="search"
+                  value={searchInput}
+                  onChange={(e) => handleSearchInput(e.target.value)}
+                  placeholder="Search posts, #tags, @users"
+                  aria-label="Search posts"
+                  autoFocus
+                />
+                {searchInput && (
+                  <button
+                    type="button"
+                    className="search-field-clear"
+                    onClick={() => setSearchInput('')}
+                    aria-label="Clear search"
+                  >
+                    <CloseIcon className="icon icon-xs" />
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
-          {loadingInitial && sort !== 'saved' ? (
-            <div className="feed" aria-label="Loading posts">
-              <SkeletonCard withImage />
-              <SkeletonCard />
-              <SkeletonCard withImage />
-            </div>
+          {pendingNewPosts.length > 0 && sort !== 'saved' && sort !== 'discover' && (
+            <button
+              type="button"
+              className="new-posts-pill"
+              onClick={handleNewPostsClick}
+            >
+              <ArrowUpIcon className="icon icon-xs" />
+              <span>
+                {pendingNewPosts.length} new{' '}
+                {pendingNewPosts.length === 1 ? 'post' : 'posts'}
+              </span>
+            </button>
+          )}
+
+          {sort === 'discover' ? (
+            <section className="mobile-discover-view">
+              <DiscoverContent
+                searchQuery={searchInput}
+                onSearchChange={handleSearchInput}
+                trending={trending}
+                activeTag={tagFilter}
+                activeAuthor={authorFilter}
+                onTagClick={handleTagClick}
+                onAuthorClick={handleAuthorClick}
+                refreshing={refreshing}
+                compact
+                showSearchShortcut={false}
+              />
+            </section>
           ) : (
             <>
-              {displayedPosts.length === 0 && !feedError ? (
-                <div className="card empty-state">
-                  <p>
-                    {sort === 'saved'
-                      ? 'No saved posts yet. Tap the bookmark icon on any post to save it here.'
-                      : debouncedQuery
-                        ? `No posts matching "${debouncedQuery}".`
-                        : tagFilter
-                          ? `No posts tagged #${tagFilter} yet.`
-                          : authorFilter
-                            ? `No posts by @${authorFilter} yet.`
-                            : 'No posts yet. Be the first to share something.'}
-                  </p>
-                  {(hasActiveFilters || sort === 'saved') && (
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-small"
-                      onClick={handleLogoClick}
-                    >
-                      Back to feed
-                    </button>
-                  )}
-                </div>
-              ) : (
-                <div className="feed">
-                  {displayedPosts.map((post) => (
-                    <PostCard
-                      key={post._id}
-                      post={post}
-                      user={user}
-                      saved={Boolean(savedMap[String(post._id)])}
-                      likePending={pendingLikes.has(String(post._id))}
-                      commentPending={pendingComments.has(String(post._id))}
-                      deletePending={pendingDeletes.has(String(post._id))}
-                      editPending={pendingEdits.has(String(post._id))}
-                      commentDeletePending={pendingCommentDeletes}
-                      onLike={handleLike}
-                      onEdit={handleEditPost}
-                      onDelete={handleDeletePost}
-                      onToggleSave={handleToggleSave}
-                      onComment={handleComment}
-                      onDeleteComment={handleDeleteComment}
-                      onAuthorClick={handleAuthorClick}
-                      onTagClick={handleTagClick}
-                      onImageClick={setLightboxPost}
-                      onRequireAuth={requireAuth}
-                      showToast={showToast}
-                    />
-                  ))}
-                  {loadingMore && (
-                    <>
-                      <SkeletonCard />
-                      <SkeletonCard withImage />
-                    </>
-                  )}
+              {sort !== 'saved' && !authorFilter && !tagFilter && !debouncedQuery && (
+                <Composer
+                  user={user}
+                  onCreate={handleCreatePost}
+                  onRequireAuth={requireAuth}
+                  onOpenRegister={() => openAuth('register')}
+                  showToast={showToast}
+                  textareaRef={composerTextareaRef}
+                />
+              )}
+
+              {authorFilter && sort !== 'saved' && (
+                <section className="profile-header" aria-label={`Profile @${authorFilter}`}>
+                  <Avatar username={authorFilter} size="avatar-lg" />
+                  <div className="profile-header-info">
+                    <div className="profile-name-row">
+                      <span className="profile-handle">@{authorFilter}</span>
+                      {authorRank && authorRank <= 3 && (
+                        <span className="rank-chip">#{authorRank} voice</span>
+                      )}
+                    </div>
+                    <p className="profile-stats-line">
+                      {authorStats
+                        ? `${authorStats.postCount} ${authorStats.postCount === 1 ? 'post' : 'posts'} · ${authorStats.totalLikes} ${authorStats.totalLikes === 1 ? 'like' : 'likes'} · ${authorStats.totalComments} ${authorStats.totalComments === 1 ? 'reply' : 'replies'}`
+                        : 'Loading profile stats…'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-quiet btn-xs"
+                    onClick={() => {
+                      setAuthorFilter(null);
+                      setAuthorStats(null);
+                    }}
+                  >
+                    Clear
+                  </button>
+                </section>
+              )}
+
+              {showWakingHint && loadingInitial && sort !== 'saved' && (
+                <p className="waking-banner">
+                  Waking up the server — this can take a few seconds on first load.
+                </p>
+              )}
+
+              {feedError && !loadingInitial && sort !== 'saved' && (
+                <div className="empty-state" role="alert">
+                  <p>{feedError}</p>
+                  <button
+                    type="button"
+                    className="btn btn-accent btn-sm"
+                    disabled={refreshing}
+                    onClick={() => loadFirstPage('initial')}
+                  >
+                    Try again
+                  </button>
                 </div>
               )}
 
-              <div ref={sentinelRef} className="scroll-sentinel" aria-hidden="true" />
-              {displayedPosts.length > 0 &&
-                !hasMore &&
-                !loadingMore &&
-                sort !== 'saved' && (
-                  <p className="feed-end">You&apos;re all caught up</p>
-                )}
+              {loadingInitial && sort !== 'saved' ? (
+                <div className="post-list" aria-label="Loading posts">
+                  <SkeletonCard withImage />
+                  <SkeletonCard />
+                  <SkeletonCard withImage />
+                </div>
+              ) : (
+                <>
+                  {displayedPosts.length === 0 && !feedError ? (
+                    <div className="empty-state">
+                      {sort === 'saved' && (
+                        <span className="empty-icon" aria-hidden="true">
+                          <BookmarkIcon />
+                        </span>
+                      )}
+                      <p>
+                        {sort === 'saved'
+                          ? 'No saved posts yet. Tap the bookmark icon on any post to keep it here.'
+                          : debouncedQuery
+                            ? `No posts matching "${debouncedQuery}".`
+                            : tagFilter
+                              ? `No posts tagged #${tagFilter} yet.`
+                              : authorFilter
+                                ? `No posts by @${authorFilter} yet.`
+                                : 'No posts yet. Be the first to share something.'}
+                      </p>
+                      {(hasActiveFilters || sort === 'saved') && (
+                        <button
+                          type="button"
+                          className="btn btn-quiet btn-sm"
+                          onClick={handleLogoClick}
+                        >
+                          Back to feed
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="post-list">
+                      {displayedPosts.map((post) => (
+                        <PostCard
+                          key={post._id}
+                          post={post}
+                          user={user}
+                          saved={Boolean(savedMap[String(post._id)])}
+                          likePending={pendingLikes.has(String(post._id))}
+                          commentPending={pendingComments.has(String(post._id))}
+                          deletePending={pendingDeletes.has(String(post._id))}
+                          editPending={pendingEdits.has(String(post._id))}
+                          commentDeletePending={pendingCommentDeletes}
+                          onLike={handleLike}
+                          onEdit={handleEditPost}
+                          onDelete={handleDeletePost}
+                          onToggleSave={handleToggleSave}
+                          onComment={handleComment}
+                          onDeleteComment={handleDeleteComment}
+                          onAuthorClick={handleAuthorClick}
+                          onTagClick={handleTagClick}
+                          onImageClick={setLightboxPost}
+                          onRequireAuth={requireAuth}
+                          showToast={showToast}
+                        />
+                      ))}
+                      {loadingMore && (
+                        <>
+                          <SkeletonCard />
+                          <SkeletonCard withImage />
+                        </>
+                      )}
+                    </div>
+                  )}
+
+                  <div ref={sentinelRef} className="scroll-sentinel" aria-hidden="true" />
+                  {displayedPosts.length > 0 &&
+                    !hasMore &&
+                    !loadingMore &&
+                    sort !== 'saved' && (
+                      <p className="feed-end">You&apos;re all caught up.</p>
+                    )}
+                </>
+              )}
             </>
           )}
-
-          <footer className="footer">3W Social · React · Express · MongoDB</footer>
         </main>
 
         <Sidebar
           searchInputRef={searchInputRef}
           searchQuery={searchInput}
-          onSearchChange={(val) => {
-            setSearchInput(val);
-            if (sort === 'saved') setSort('foryou');
-          }}
+          onSearchChange={handleSearchInput}
           trending={trending}
           activeTag={tagFilter}
           activeAuthor={authorFilter}
           onTagClick={handleTagClick}
           onAuthorClick={handleAuthorClick}
+          refreshing={refreshing}
+          hasUser={Boolean(user)}
         />
       </div>
+
+      <MobileBottomNav
+        sort={sort}
+        savedCount={savedCount}
+        onSortChange={handleSortChange}
+      />
 
       {showBackToTop && (
         <button
@@ -1091,7 +1256,7 @@ export default function App() {
           aria-label="Back to top"
           title="Back to top"
         >
-          ↑
+          <ArrowUpIcon className="icon icon-sm" />
         </button>
       )}
 

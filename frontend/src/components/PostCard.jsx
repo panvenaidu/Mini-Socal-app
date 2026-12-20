@@ -2,6 +2,18 @@ import { useEffect, useRef, useState } from 'react';
 import { Avatar } from '../utils/avatar';
 import { renderRichText } from '../utils/richText';
 import { fullDate, timeAgo } from '../utils/timeAgo';
+import {
+  BookmarkIcon,
+  CheckIcon,
+  CloseIcon,
+  CommentIcon,
+  EditIcon,
+  ExpandIcon,
+  HeartIcon,
+  MoreIcon,
+  ShareIcon,
+  TrashIcon,
+} from './Icons';
 
 const LONG_TEXT_THRESHOLD = 340;
 const MAX_TEXT = 1000;
@@ -10,76 +22,6 @@ export function idOf(value) {
   if (!value) return '';
   if (typeof value === 'object') return String(value._id || value.id || '');
   return String(value);
-}
-
-function HeartIcon({ filled, large = false }) {
-  return (
-    <svg
-      className={large ? 'icon icon-heart-pop' : 'icon'}
-      viewBox="0 0 24 24"
-      fill={filled ? '#E11D48' : 'none'}
-      stroke={filled ? '#E11D48' : 'currentColor'}
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M19.5 12.57 12 20l-7.5-7.43A5 5 0 1 1 12 6.01a5 5 0 1 1 7.5 6.56Z" />
-    </svg>
-  );
-}
-
-function CommentIcon() {
-  return (
-    <svg
-      className="icon"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5Z" />
-    </svg>
-  );
-}
-
-function BookmarkIcon({ filled }) {
-  return (
-    <svg
-      className="icon"
-      viewBox="0 0 24 24"
-      fill={filled ? 'currentColor' : 'none'}
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M19 21 12 16l-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2Z" />
-    </svg>
-  );
-}
-
-function ShareIcon() {
-  return (
-    <svg
-      className="icon"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M4 12v7a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-7" />
-      <path d="m16 6-4-4-4 4" />
-      <path d="M12 2v13" />
-    </svg>
-  );
 }
 
 export default function PostCard({
@@ -109,16 +51,21 @@ export default function PostCard({
   const [editText, setEditText] = useState(post.text || '');
   const [textExpanded, setTextExpanded] = useState(false);
   const [commentsExpanded, setCommentsExpanded] = useState(false);
+  const [replyOpen, setReplyOpen] = useState(false);
   const [commentText, setCommentText] = useState('');
   const [imageErrorSrc, setImageErrorSrc] = useState('');
   const [heartPop, setHeartPop] = useState(0);
+  const [justCopied, setJustCopied] = useState(false);
+
   const commentInputRef = useRef(null);
   const menuWrapRef = useRef(null);
   const tapTimerRef = useRef(null);
+  const copyTimerRef = useRef(null);
 
   useEffect(() => {
     return () => {
       if (tapTimerRef.current) clearTimeout(tapTimerRef.current);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
     };
   }, []);
 
@@ -147,7 +94,9 @@ export default function PostCard({
   const isOwnPost =
     Boolean(user) &&
     (idOf(post.author) === String(user.id) || post.username === user.username);
-  const showImage = Boolean(post.image) && imageErrorSrc !== post.image;
+  const hasImage = Boolean(post.image);
+  const imageBroken = hasImage && imageErrorSrc === post.image;
+  const showImage = hasImage && !imageBroken;
 
   const isLongText = Boolean(post.text) && post.text.length > LONG_TEXT_THRESHOLD;
   const displayedText =
@@ -157,8 +106,9 @@ export default function PostCard({
 
   const visibleComments = commentsExpanded ? comments : comments.slice(-2);
   const hiddenCount = comments.length - visibleComments.length;
+  const showReplyForm = Boolean(user) && (replyOpen || commentText.length > 0);
+  const hasThreadLine = comments.length > 0 || showReplyForm;
 
-  // Distinguish single click (open lightbox) from double click (heart-pop like).
   const handleImageClick = () => {
     if (tapTimerRef.current) {
       clearTimeout(tapTimerRef.current);
@@ -204,7 +154,10 @@ export default function PostCard({
         document.execCommand('copy');
         document.body.removeChild(ta);
       }
-      showToast('Link copied');
+      setJustCopied(true);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setJustCopied(false), 1800);
+      showToast('Post link copied');
     } catch {
       showToast('Could not copy the link.');
     }
@@ -233,6 +186,7 @@ export default function PostCard({
     try {
       await onComment(post, text);
       setCommentText('');
+      setCommentsExpanded(true);
     } catch {
       // Error already toasted by App; keep the draft.
     }
@@ -243,7 +197,8 @@ export default function PostCard({
       onRequireAuth();
       return;
     }
-    commentInputRef.current?.focus();
+    setReplyOpen(true);
+    setTimeout(() => commentInputRef.current?.focus(), 20);
   };
 
   const otherLikesCount = Math.max(0, likes.length - likedBy.length);
@@ -251,320 +206,394 @@ export default function PostCard({
   const remainingNamed = Math.max(0, likedBy.length - shownLikers.length) + otherLikesCount;
 
   return (
-    <article className="card post" id={`post-${post._id}`}>
-      <div className="post-head">
+    <article className="post" id={`post-${post._id}`}>
+      <div className="post-gutter">
         <button
           type="button"
-          className="post-author"
+          className="post-avatar-btn"
           onClick={() => onAuthorClick(post.username)}
           aria-label={`Show posts by @${post.username}`}
         >
           <Avatar username={post.username} />
-          <span className="post-author-meta">
-            <span className="post-username">@{post.username}</span>
-            <span className="post-time" title={fullDate(post.createdAt)}>
-              {timeAgo(post.createdAt)}
-              {post.editedAt ? ' · edited' : ''}
-            </span>
-          </span>
         </button>
+        {hasThreadLine && <span className="post-thread-line" aria-hidden="true" />}
+      </div>
 
-        {isOwnPost && (
-          <div className="post-menu-wrap" ref={menuWrapRef}>
+      <div className="post-content">
+        <header className="post-meta-row">
+          <div className="post-byline">
             <button
               type="button"
-              className="icon-btn"
-              aria-label="Post options"
-              aria-haspopup="menu"
-              aria-expanded={menuOpen}
-              disabled={deletePending || editPending}
-              onClick={() => setMenuOpen((open) => !open)}
+              className="post-handle"
+              onClick={() => onAuthorClick(post.username)}
             >
-              ⋯
+              @{post.username}
             </button>
-            {menuOpen && (
-              <div className="post-menu" role="menu">
+            <span className="meta-dot" aria-hidden="true">
+              ·
+            </span>
+            <time
+              className="post-time"
+              dateTime={post.createdAt}
+              title={fullDate(post.createdAt)}
+            >
+              {timeAgo(post.createdAt)}
+            </time>
+            {post.editedAt && (
+              <>
+                <span className="meta-dot" aria-hidden="true">
+                  ·
+                </span>
+                <span className="post-edited">edited</span>
+              </>
+            )}
+          </div>
+
+          {isOwnPost && (
+            <div className="post-menu-wrap" ref={menuWrapRef}>
+              <button
+                type="button"
+                className="icon-btn post-menu-trigger"
+                aria-label="Post options"
+                aria-haspopup="menu"
+                aria-expanded={menuOpen}
+                disabled={deletePending || editPending}
+                onClick={() => setMenuOpen((open) => !open)}
+              >
+                <MoreIcon className="icon icon-sm" />
+              </button>
+              {menuOpen && (
+                <div className="post-menu" role="menu">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="post-menu-item"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setConfirmingDelete(false);
+                      setEditText(post.text || '');
+                      setEditing(true);
+                    }}
+                  >
+                    <EditIcon className="icon icon-xs" />
+                    <span>Edit post</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="post-menu-item danger"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setEditing(false);
+                      setConfirmingDelete(true);
+                    }}
+                  >
+                    <TrashIcon className="icon icon-xs" />
+                    <span>Delete post</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </header>
+
+        {confirmingDelete && (
+          <div className="confirm-bar" role="alert">
+            <span>Delete this post permanently?</span>
+            <div className="confirm-bar-actions">
+              <button
+                type="button"
+                className="btn btn-quiet btn-xs"
+                disabled={deletePending}
+                onClick={() => setConfirmingDelete(false)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger btn-xs"
+                disabled={deletePending}
+                onClick={() => onDelete(post)}
+              >
+                {deletePending ? 'Deleting…' : 'Delete'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {editing ? (
+          <form className="edit-form" onSubmit={submitEdit}>
+            <textarea
+              className="edit-textarea"
+              value={editText}
+              maxLength={MAX_TEXT}
+              rows={3}
+              disabled={editPending}
+              onChange={(e) => setEditText(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                  e.preventDefault();
+                  submitEdit();
+                } else if (e.key === 'Escape') {
+                  setEditing(false);
+                }
+              }}
+              aria-label="Edit post text"
+              autoFocus
+            />
+            <div className="edit-actions">
+              <span className="edit-counter">
+                {editText.length}/{MAX_TEXT}
+              </span>
+              <button
+                type="button"
+                className="btn btn-quiet btn-xs"
+                disabled={editPending}
+                onClick={() => setEditing(false)}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="btn btn-accent btn-xs"
+                disabled={editPending || (!editText.trim() && !post.image)}
+              >
+                {editPending ? 'Saving…' : 'Save'}
+              </button>
+            </div>
+          </form>
+        ) : (
+          post.text && (
+            <p className="post-body">
+              {renderRichText(displayedText, { onTagClick, onAuthorClick })}
+              {isLongText && (
                 <button
                   type="button"
-                  role="menuitem"
-                  className="post-menu-item"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    setConfirmingDelete(false);
-                    setEditText(post.text || '');
-                    setEditing(true);
-                  }}
+                  className="text-link read-more"
+                  onClick={() => setTextExpanded((v) => !v)}
                 >
-                  Edit post
+                  {textExpanded ? ' Show less' : ' Read more'}
                 </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="post-menu-item danger"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    setEditing(false);
-                    setConfirmingDelete(true);
-                  }}
-                >
-                  Delete post
-                </button>
-              </div>
+              )}
+            </p>
+          )
+        )}
+
+        {showImage && (
+          <div
+            className="post-media"
+            onClick={handleImageClick}
+            title="Click to expand · Double-click to like"
+          >
+            <img
+              className="post-media-img"
+              src={post.image}
+              alt={post.text ? `Image posted by @${post.username}` : `Photo by @${post.username}`}
+              loading="lazy"
+              draggable="false"
+              onError={() => setImageErrorSrc(post.image)}
+            />
+            <button
+              type="button"
+              className="media-expand-hint"
+              aria-label="Open full-size image"
+              onClick={(e) => {
+                e.stopPropagation();
+                onImageClick?.(post);
+              }}
+            >
+              <ExpandIcon className="icon icon-xs" />
+            </button>
+            {heartPop > 0 && (
+              <span key={heartPop} className="heart-burst" aria-hidden="true">
+                <HeartIcon filled large />
+              </span>
             )}
           </div>
         )}
-      </div>
 
-      {confirmingDelete && (
-        <div className="confirm-row" role="alert">
-          <span>Delete this post?</span>
+        {imageBroken && (
+          <div className="media-fallback" role="img" aria-label="Image could not be loaded">
+            <span>Image unavailable</span>
+          </div>
+        )}
+
+        <div className="post-actions">
           <button
             type="button"
-            className="btn btn-ghost btn-small"
-            disabled={deletePending}
-            onClick={() => setConfirmingDelete(false)}
+            className={liked ? 'action-btn liked' : 'action-btn'}
+            disabled={likePending}
+            onClick={() => onLike(post)}
+            aria-pressed={liked}
+            aria-label={liked ? 'Unlike post' : 'Like post'}
           >
-            Cancel
+            <HeartIcon filled={liked} className="icon icon-sm" />
+            {likes.length > 0 && <span className="action-count">{likes.length}</span>}
           </button>
+
           <button
             type="button"
-            className="btn btn-danger btn-small"
-            disabled={deletePending}
-            onClick={() => onDelete(post)}
+            className="action-btn"
+            onClick={focusComment}
+            aria-label="Reply to post"
           >
-            {deletePending ? 'Deleting…' : 'Delete'}
+            <CommentIcon className="icon icon-sm" />
+            {comments.length > 0 && <span className="action-count">{comments.length}</span>}
+          </button>
+
+          <button
+            type="button"
+            className={saved ? 'action-btn saved' : 'action-btn'}
+            onClick={() => onToggleSave(post)}
+            aria-pressed={saved}
+            aria-label={saved ? 'Remove from saved' : 'Save post'}
+            title={saved ? 'Saved' : 'Save post'}
+          >
+            <BookmarkIcon filled={saved} className="icon icon-sm" />
+          </button>
+
+          <button
+            type="button"
+            className={justCopied ? 'action-btn action-share copied' : 'action-btn action-share'}
+            onClick={handleShare}
+            aria-label="Share post"
+          >
+            {justCopied ? (
+              <>
+                <CheckIcon className="icon icon-sm" />
+                <span className="action-label">Copied</span>
+              </>
+            ) : (
+              <>
+                <ShareIcon className="icon icon-sm" />
+                <span className="action-label">Share</span>
+              </>
+            )}
           </button>
         </div>
-      )}
 
-      {editing ? (
-        <form className="edit-post-form" onSubmit={submitEdit}>
-          <textarea
-            className="edit-post-textarea"
-            value={editText}
-            maxLength={MAX_TEXT}
-            rows={3}
-            disabled={editPending}
-            onChange={(e) => setEditText(e.target.value)}
-            onKeyDown={(e) => {
-              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                e.preventDefault();
-                submitEdit();
-              } else if (e.key === 'Escape') {
-                setEditing(false);
-              }
-            }}
-            aria-label="Edit post text"
-            autoFocus
-          />
-          <div className="edit-post-actions">
-            <span className="edit-char-count">
-              {editText.length}/{MAX_TEXT}
-            </span>
-            <button
-              type="button"
-              className="btn btn-ghost btn-small"
-              disabled={editPending}
-              onClick={() => setEditing(false)}
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              className="btn btn-primary btn-small"
-              disabled={editPending || (!editText.trim() && !post.image)}
-            >
-              {editPending ? 'Saving…' : 'Save'}
-            </button>
-          </div>
-        </form>
-      ) : (
-        post.text && (
-          <p className="post-text">
-            {renderRichText(displayedText, { onTagClick, onAuthorClick })}
-            {isLongText && (
+        {shownLikers.length > 0 && (
+          <p className="liked-by">
+            Liked by{' '}
+            {shownLikers.map((name, idx) => (
+              <span key={name}>
+                {idx > 0 && (remainingNamed > 0 ? ', ' : ' and ')}
+                <button
+                  type="button"
+                  className="liked-by-name"
+                  onClick={() => onAuthorClick(name)}
+                >
+                  @{name}
+                </button>
+              </span>
+            ))}
+            {remainingNamed > 0 &&
+              ` and ${remainingNamed} ${remainingNamed === 1 ? 'other' : 'others'}`}
+          </p>
+        )}
+
+        {comments.length > 0 && (
+          <div className="replies">
+            {hiddenCount > 0 && (
               <button
                 type="button"
-                className="link-btn read-more-btn"
-                onClick={() => setTextExpanded((v) => !v)}
+                className="replies-toggle"
+                onClick={() => setCommentsExpanded(true)}
               >
-                {textExpanded ? ' Show less' : ' Read more'}
+                View all {comments.length} replies
               </button>
             )}
-          </p>
-        )
-      )}
-
-      {showImage && (
-        <div
-          className="post-image-wrap"
-          onClick={handleImageClick}
-          title="Click to expand · Double-click to like"
-        >
-          <img
-            className="post-image"
-            src={post.image}
-            alt={post.text ? `Image by @${post.username}` : `Post by @${post.username}`}
-            loading="lazy"
-            draggable="false"
-            onError={() => setImageErrorSrc(post.image)}
-          />
-          {heartPop > 0 && (
-            <span key={heartPop} className="heart-pop" aria-hidden="true">
-              <HeartIcon filled large />
-            </span>
-          )}
-        </div>
-      )}
-
-      <div className="post-actions">
-        <button
-          type="button"
-          className={liked ? 'action-btn liked' : 'action-btn'}
-          disabled={likePending}
-          onClick={() => onLike(post)}
-          aria-pressed={liked}
-          aria-label={liked ? 'Unlike post' : 'Like post'}
-        >
-          <HeartIcon filled={liked} />
-          <span>{likes.length}</span>
-        </button>
-
-        <button
-          type="button"
-          className="action-btn"
-          onClick={focusComment}
-          aria-label="Comment on post"
-        >
-          <CommentIcon />
-          <span>{comments.length}</span>
-        </button>
-
-        <button
-          type="button"
-          className={saved ? 'action-btn saved' : 'action-btn'}
-          onClick={() => onToggleSave(post)}
-          aria-pressed={saved}
-          aria-label={saved ? 'Remove from saved' : 'Save post'}
-          title={saved ? 'Saved' : 'Save post'}
-        >
-          <BookmarkIcon filled={saved} />
-        </button>
-
-        <button
-          type="button"
-          className="action-btn action-share"
-          onClick={handleShare}
-          aria-label="Share post"
-        >
-          <ShareIcon />
-          <span>Share</span>
-        </button>
-      </div>
-
-      {shownLikers.length > 0 && (
-        <p className="liked-by-strip">
-          Liked by{' '}
-          {shownLikers.map((name, idx) => (
-            <span key={name}>
-              {idx > 0 && (remainingNamed > 0 ? ', ' : ' and ')}
+            {commentsExpanded && comments.length > 2 && (
               <button
                 type="button"
-                className="liked-by-user"
-                onClick={() => onAuthorClick(name)}
+                className="replies-toggle"
+                onClick={() => setCommentsExpanded(false)}
               >
-                @{name}
+                Hide earlier replies
               </button>
-            </span>
-          ))}
-          {remainingNamed > 0 &&
-            ` and ${remainingNamed} ${remainingNamed === 1 ? 'other' : 'others'}`}
-        </p>
-      )}
+            )}
+            {visibleComments.map((comment) => {
+              const canDeleteComment =
+                Boolean(user) &&
+                (idOf(comment.user) === String(user.id) ||
+                  comment.username === user.username ||
+                  isOwnPost);
+              const deleting = commentDeletePending.has(String(comment._id));
+              return (
+                <div className="reply" key={comment._id}>
+                  <Avatar username={comment.username} size="avatar-xs" />
+                  <div className="reply-main">
+                    <div className="reply-line">
+                      <button
+                        type="button"
+                        className="reply-handle"
+                        onClick={() => onAuthorClick(comment.username)}
+                      >
+                        @{comment.username}
+                      </button>
+                      <span className="reply-time" title={fullDate(comment.createdAt)}>
+                        {timeAgo(comment.createdAt)}
+                      </span>
+                    </div>
+                    <p className="reply-text">
+                      {renderRichText(comment.text, { onTagClick, onAuthorClick })}
+                    </p>
+                  </div>
+                  {canDeleteComment && (
+                    <button
+                      type="button"
+                      className="reply-delete"
+                      disabled={deleting}
+                      aria-label="Delete reply"
+                      onClick={() => onDeleteComment(post, comment)}
+                    >
+                      <CloseIcon className="icon icon-xs" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
 
-      {comments.length > 0 && (
-        <div className="comments">
-          {hiddenCount > 0 && (
+        {showReplyForm && (
+          <form className="reply-form" onSubmit={submitComment}>
+            <Avatar username={user.username} size="avatar-xs" />
+            <input
+              ref={commentInputRef}
+              type="text"
+              placeholder={`Reply to @${post.username}…`}
+              value={commentText}
+              maxLength={500}
+              disabled={commentPending}
+              onChange={(e) => setCommentText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && !commentText.trim()) {
+                  setReplyOpen(false);
+                }
+              }}
+              aria-label="Add a reply"
+            />
             <button
-              type="button"
-              className="link-btn comments-toggle"
-              onClick={() => setCommentsExpanded(true)}
+              type="submit"
+              className="btn btn-accent btn-xs"
+              disabled={commentPending || commentText.trim().length === 0}
             >
-              View all {comments.length} comments
+              {commentPending ? 'Sending…' : 'Reply'}
             </button>
-          )}
-          {commentsExpanded && comments.length > 2 && (
-            <button
-              type="button"
-              className="link-btn comments-toggle"
-              onClick={() => setCommentsExpanded(false)}
-            >
-              Hide comments
-            </button>
-          )}
-          {visibleComments.map((comment) => {
-            const canDeleteComment =
-              Boolean(user) &&
-              (idOf(comment.user) === String(user.id) ||
-                comment.username === user.username ||
-                isOwnPost);
-            const deleting = commentDeletePending.has(String(comment._id));
-            return (
-              <div className="comment" key={comment._id}>
-                <Avatar username={comment.username} size="avatar-small" />
-                <p className="comment-body">
-                  <button
-                    type="button"
-                    className="comment-username"
-                    onClick={() => onAuthorClick(comment.username)}
-                  >
-                    @{comment.username}
-                  </button>{' '}
-                  {renderRichText(comment.text, { onTagClick, onAuthorClick })}{' '}
-                  <span className="comment-time" title={fullDate(comment.createdAt)}>
-                    {timeAgo(comment.createdAt)}
-                  </span>
-                </p>
-                {canDeleteComment && (
-                  <button
-                    type="button"
-                    className="comment-delete"
-                    disabled={deleting}
-                    aria-label="Delete comment"
-                    onClick={() => onDeleteComment(post, comment)}
-                  >
-                    {deleting ? '…' : '×'}
-                  </button>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
+          </form>
+        )}
 
-      <form className="comment-box" onSubmit={submitComment}>
-        <input
-          ref={commentInputRef}
-          type="text"
-          placeholder={user ? 'Add a comment…' : 'Log in to comment'}
-          value={commentText}
-          maxLength={500}
-          disabled={commentPending}
-          readOnly={!user}
-          onClick={() => {
-            if (!user) onRequireAuth();
-          }}
-          onChange={(e) => setCommentText(e.target.value)}
-          aria-label="Add a comment"
-        />
-        <button
-          type="submit"
-          className="btn btn-primary btn-small"
-          disabled={!user || commentPending || commentText.trim().length === 0}
-        >
-          {commentPending ? 'Posting…' : 'Post'}
-        </button>
-      </form>
+        {!user && comments.length > 0 && (
+          <button
+            type="button"
+            className="reply-guest-trigger"
+            onClick={onRequireAuth}
+          >
+            Log in to reply…
+          </button>
+        )}
+      </div>
     </article>
   );
 }
